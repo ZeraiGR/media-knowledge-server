@@ -1,0 +1,3 @@
+- go run ./cmd/api requires DATABASE_URL.
+- go test -race ./...; go vet ./...; gofmt -w cmd.
+- Tagged release vX.Y.Z builds and deploys; image revision injected using -X main.version.

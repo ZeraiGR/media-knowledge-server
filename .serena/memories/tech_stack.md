@@ -1,0 +1,2 @@
+- Go 1.25.x, pgx v5 pool, PostgreSQL 17. Container compiled without CGO, distroless nonroot runtime.
+- Workflow builds linux/amd64 for existing VPS. Deployment pinned by OCI digest; bootstrap operations live in sibling media-knowledge/ops.

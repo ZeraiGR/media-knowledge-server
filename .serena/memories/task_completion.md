@@ -1,0 +1,3 @@
+- go test -race ./...; go vet ./...; test -z "$(gofmt -l cmd)".
+- Update shared media-knowledge docs and personal-docs for changes in behavior/deployment; run portal checks and standard closed publication.
+- PR descriptions explain behavior/dependencies and omit testing reports.

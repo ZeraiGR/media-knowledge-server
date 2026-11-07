@@ -1,0 +1,3 @@
+- Canonical architecture and deployment operations live in sibling media-knowledge/docs; maintain its personal-docs reader copy and personal-context card.
+- API currently exposes infrastructure health only; metadata features are future work. Never add media proxy/storage paths to VPS.
+- Go/toolchain pins: `mem:tech_stack`; commands: `mem:suggested_commands`; HTTP conventions: `mem:conventions`; completion obligations: `mem:task_completion`.

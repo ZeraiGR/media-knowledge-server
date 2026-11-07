@@ -1,0 +1,3 @@
+- routes accepts DB ping callback so readiness failures can be tested without infrastructure.
+- Health must not depend on DB; readiness must. Never return database errors or log private configuration.
+- No mutation/media handlers until owner authentication and metadata contracts are implemented.
