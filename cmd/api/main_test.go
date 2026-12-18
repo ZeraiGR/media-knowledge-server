@@ -22,7 +22,7 @@ func TestInfrastructureBoundary(t *testing.T) {
 		{"GET", "/v1/materials", nil, 404},
 	} {
 		t.Run(tc.method+tc.path, func(t *testing.T) {
-			h := routes(func(context.Context) error { return tc.dbError })
+			h := routes(func(context.Context) error { return tc.dbError }, nil)
 			w := httptest.NewRecorder()
 			h.ServeHTTP(w, httptest.NewRequest(tc.method, tc.path, strings.NewReader("media")))
 			if w.Code != tc.want {

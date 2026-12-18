@@ -16,7 +16,7 @@ import (
 
 var version = "dev"
 
-func routes(ping func(context.Context) error) http.Handler {
+func routes(ping func(context.Context) error, videos *library) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -33,11 +33,14 @@ func routes(ping func(context.Context) error) http.Handler {
 		}
 		w.Write([]byte(`{"status":"ready"}`))
 	})
+	if videos != nil {
+		mux.Handle("/v1/videos", videos)
+		mux.Handle("/v1/videos/", videos)
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Cache-Control", "no-store")
-		// Infrastructure API has no media or mutation routes.
-		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead && (videos == nil || r.Method != http.MethodPost) {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
@@ -57,7 +60,11 @@ func run() error {
 		return errors.New("invalid database configuration")
 	}
 	defer pool.Close()
-	srv := &http.Server{Addr: ":8080", Handler: routes(pool.Ping), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10}
+	videos, err := openLibrary(ctx, pool)
+	if err != nil {
+		return err
+	}
+	srv := &http.Server{Addr: ":8080", Handler: routes(pool.Ping, videos), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10}
 	errc := make(chan error, 1)
 	go func() { errc <- srv.ListenAndServe() }()
 	select {

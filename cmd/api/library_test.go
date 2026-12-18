@@ -1,0 +1,145 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"strings"
+	"testing"
+)
+
+var testOwner = fmt.Sprintf("%x", sha256.Sum256([]byte("owner@example.org")))
+
+func TestLibraryBoundary(t *testing.T) {
+	l := &library{owner: testOwner, mux: http.NewServeMux()}
+	l.mux.HandleFunc("POST /v1/videos", l.create)
+	h := routes(nil, l)
+	for _, tc := range []struct {
+		login, app, origin, body string
+		want                     int
+	}{
+		{"", "1", "", "", 403},
+		{"other", "1", "", "", 403},
+		{"owner@example.org", "", "", "", 403},
+		{"owner@example.org", "1", "https://unrelated.example", "", 403},
+		{"owner@example.org", "1", "", strings.Repeat("x", 2049), 413},
+		{"owner@example.org", "1", "", `{"title":"Test","bytes":1073741825}`, 400},
+		{"owner@example.org", "1", "", `{"title":"Test","bytes":1,"id":"override"}`, 400},
+		{"owner@example.org", "1", "", `{"title":" ","bytes":1}`, 400},
+	} {
+		r := httptest.NewRequest("POST", "/v1/videos", strings.NewReader(tc.body))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("X-Media-Knowledge", tc.app)
+		r.Header.Set("Tailscale-User-Login", tc.login)
+		r.Header.Set("Origin", tc.origin)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != tc.want {
+			t.Fatalf("status %d, want %d", w.Code, tc.want)
+		}
+	}
+}
+func TestPresign(t *testing.T) {
+	l := library{bucket: "example", creds: aws.Credentials{AccessKeyID: "example", SecretAccessKey: "test-secret"}}
+	for _, method := range []string{"GET", "PUT"} {
+		version := ""
+		if method == "GET" {
+			version = "version+1"
+		}
+		raw, err := l.sign(t.Context(), method, "abc", 123, version)
+		if err != nil {
+			t.Fatal(err)
+		}
+		u, err := url.Parse(raw)
+		if err != nil || u.Host != "storage.yandexcloud.net" || u.Path != "/example/videos/abc.mp4" || u.Query().Get("versionId") != version || u.Query().Get("X-Amz-Expires") != "900" || strings.Contains(raw, "test-secret") {
+			t.Fatal("unexpected signed URL")
+		}
+		if method == "PUT" && u.Query().Get("X-Amz-SignedHeaders") != "content-length;content-type;host" {
+			t.Fatal("upload must bind length and type")
+		}
+	}
+}
+
+type headTransport struct{ size int64 }
+
+func (s *headTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Method != "HEAD" || r.URL.Host != "storage.yandexcloud.net" {
+		return nil, fmt.Errorf("unexpected request")
+	}
+	h := http.Header{}
+	h.Set("Content-Type", "video/mp4")
+	h.Set("X-Amz-Version-Id", "v1")
+	return &http.Response{StatusCode: 200, ContentLength: s.size, Header: h, Body: http.NoBody}, nil
+}
+
+func TestLibraryPostgres(t *testing.T) {
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("requires disposable PostgreSQL")
+	}
+	t.Setenv("MK_OWNER_SHA256", testOwner)
+	t.Setenv("MK_BUCKET", "example")
+	t.Setenv("MK_ACCESS_KEY_ID", "key")
+	t.Setenv("MK_SECRET_ACCESS_KEY", "secret")
+	ctx := context.Background()
+	cfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.MaxConns = 1
+	db, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(ctx, "CREATE TEMP TABLE library_videos "+strings.SplitN(schema, "library_videos ", 2)[1]); err != nil {
+		t.Fatal(err)
+	}
+	l, err := openLibrary(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := routes(db.Ping, l)
+	head := &headTransport{size: 7}
+	old := http.DefaultTransport
+	http.DefaultTransport = head
+	defer func() { http.DefaultTransport = old }()
+	call := func(method, path, body string, want int) string {
+		t.Helper()
+		r := httptest.NewRequest(method, "/v1/videos"+path, strings.NewReader(body))
+		r.Header.Set("X-Media-Knowledge", "1")
+		r.Header.Set("Tailscale-User-Login", "owner@example.org")
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != want {
+			t.Fatalf("got %d want %d", w.Code, want)
+		}
+		data, _ := io.ReadAll(w.Result().Body)
+		return strings.TrimSpace(string(data))
+	}
+	var res map[string]string
+	if err := json.Unmarshal([]byte(call("POST", "", "{\"title\":\"Тест\",\"bytes\":12}", 200)), &res); err != nil {
+		t.Fatal(err)
+	}
+	path := "/" + res["id"]
+	if call("GET", "", "", 200) != "[]" {
+		t.Fatal("pending video visible")
+	}
+	call("GET", path+"/play", "", 404)
+	call("POST", path+"/complete", "", 409)
+	head.size = 12
+	call("POST", path+"/complete", "", 204)
+	call("POST", path+"/complete", "", 204)
+	if !strings.Contains(call("GET", "", "", 200), "Тест") || !strings.Contains(call("GET", path+"/play", "", 200), "versionId=v1") {
+		t.Fatal("missing video or playback version")
+	}
+}

@@ -1,14 +1,20 @@
 # Media Knowledge server
 
-Go API infrastructure shell with process health (`GET /healthz`) and PostgreSQL readiness (`GET /readyz`). Media upload, metadata authorization and synchronization are not implemented yet. VPS never accepts media bytes.
+Go API for a private video library, process health (`GET /healthz`) and PostgreSQL readiness (`GET /readyz`). The client transfers video directly to and from S3.
+
+## Private library
+
+Only expose the API through Tailscale Serve and the existing loopback reverse proxy. Serve strips user-supplied identity headers and supplies the signed-in user's login. Do not expose the upstream port to other networks. Configure `MK_OWNER_SHA256` with the lowercase SHA-256 hex of that exact login, plus `MK_BUCKET`, `MK_ACCESS_KEY_ID` and `MK_SECRET_ACCESS_KEY` on the server. With no library configuration the API serves only health checks. The configured API creates `library_videos` on first start.
+
+Native clients send `X-Media-Knowledge: 1` under `/v1/videos` (externally `/api/v1/videos`). POST JSON with `title` and `bytes` for a new ID and a 15-minute PUT URL. Upload the exact length as `video/mp4` (1 GiB maximum). POST to `/{id}/complete` verifies size, content type and S3 version via HEAD. GET lists confirmed videos and GET `/{id}/play` signs that version for 15 minutes. Keep signed URLs out of logs. Interrupted uploads can leave pending metadata or objects. Retain the source file.
 
 ## Development
 
-Go 1.25.x. Set DATABASE_URL outside Git, then `go run ./cmd/api`. Validate with `go test -race ./...` and `go vet ./...`.
+Go 1.25.x. Set DATABASE_URL outside Git, then `go run ./cmd/api`. Validate with `go test -race ./...` and `go vet ./...`. Set TEST_DATABASE_URL to a disposable PostgreSQL instance for the metadata integration test.
 
 ## Releases
 
-Push a stable `vX.Y.Z` tag. CI checks the code, builds linux/amd64, pushes a GHCR image and deploys its exact digest to the existing VPS over a dedicated SSH key. A release is published after readiness succeeds. Deployment receiver and rollback live in the main infrastructure repository. Database schema migrations are not implemented yet.
+Push a stable `vX.Y.Z` tag. CI checks the code, builds linux/amd64, pushes a GHCR image and deploys its exact digest to the existing VPS over a dedicated SSH key. A release is published after readiness succeeds. Deployment receiver and rollback live in the main infrastructure repository. Rolling back the image retains the library table.
 
 ## Project and operations
 
