@@ -100,7 +100,8 @@ func TestLibraryPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if _, err := db.Exec(ctx, "CREATE TEMP TABLE library_videos "+strings.SplitN(schema, "library_videos ", 2)[1]); err != nil {
+	if _, err := db.Exec(ctx, "CREATE TEMP TABLE library_videos "+strings.SplitN(schema, "library_videos ", 2)[1]+
+		strings.Replace(chatSchema, "CREATE TABLE", "CREATE TEMP TABLE", 1)); err != nil {
 		t.Fatal(err)
 	}
 	l, err := openLibrary(ctx, db)
@@ -114,7 +115,10 @@ func TestLibraryPostgres(t *testing.T) {
 	defer func() { http.DefaultTransport = old }()
 	call := func(method, path, body string, want int) string {
 		t.Helper()
-		r := httptest.NewRequest(method, "/v1/videos"+path, strings.NewReader(body))
+		if !strings.HasPrefix(path, "/chats") {
+			path = "/videos" + path
+		}
+		r := httptest.NewRequest(method, "/v1"+path, strings.NewReader(body))
 		r.Header.Set("X-Media-Knowledge", "1")
 		r.Header.Set("Tailscale-User-Login", "owner@example.org")
 		r.Header.Set("Content-Type", "application/json")
@@ -141,5 +145,32 @@ func TestLibraryPostgres(t *testing.T) {
 	call("POST", path+"/complete", "", 204)
 	if !strings.Contains(call("GET", "", "", 200), "Тест") || !strings.Contains(call("GET", path+"/play", "", 200), "versionId=v1") {
 		t.Fatal("missing video or playback version")
+	}
+	if !strings.Contains(call("GET", "", "", 200), `"chatId":"library"`) {
+		t.Fatal("missing default chat")
+	}
+	call("POST", "/chats", `{"title":" ","folder":"Обучение"}`, 400)
+	call("POST", "/chats/library/remove", "", 409)
+	call("POST", "", `{"title":"Test","bytes":12,"chatId":"unknown"}`, 404)
+	var room chat
+	if err := json.Unmarshal([]byte(call("POST", "/chats", `{"title":"Курс","folder":"Работа"}`, 200)), &room); err != nil || room.ID == "" {
+		t.Fatal("missing new chat")
+	}
+	call("POST", "/chats/"+room.ID, `{"title":"Уроки","folder":"Работа"}`, 200)
+	if !strings.Contains(call("GET", "/chats", "", 200), "Уроки") {
+		t.Fatal("chat missing")
+	}
+	if err := json.Unmarshal([]byte(call("POST", "", fmt.Sprintf(`{"title":"Видео","bytes":12,"description":"Описание","chatId":%q}`, room.ID), 200)), &res); err != nil {
+		t.Fatal(err)
+	}
+	call("POST", "/"+res["id"]+"/complete", "", 204)
+	got := call("GET", "", "", 200)
+	if !strings.Contains(got, room.ID) || !strings.Contains(got, "Описание") {
+		t.Fatal("video chat missing")
+	}
+	call("POST", "/chats/"+room.ID+"/remove", "", 204)
+	got = call("GET", "", "", 200)
+	if strings.Contains(got, room.ID) || !strings.Contains(got, "Описание") {
+		t.Fatal("video not preserved")
 	}
 }

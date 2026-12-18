@@ -31,7 +31,14 @@ const schema = `CREATE TABLE IF NOT EXISTS library_videos (
  bytes bigint NOT NULL CHECK (bytes > 0 AND bytes <= 1073741824),
  created_at timestamptz NOT NULL DEFAULT now(),
  object_version text, ready_at timestamptz
-)`
+);`
+
+const chatSchema = `CREATE TABLE IF NOT EXISTS library_chats (
+ owner_hash text NOT NULL, id text NOT NULL, title text NOT NULL, folder text NOT NULL,
+ created_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(owner_hash,id)
+);
+ALTER TABLE library_videos ADD COLUMN IF NOT EXISTS chat_id text NOT NULL DEFAULT 'library',
+ ADD COLUMN IF NOT EXISTS description text NOT NULL DEFAULT '';`
 
 type library struct {
 	pool          *pgxpool.Pool
@@ -41,9 +48,11 @@ type library struct {
 }
 
 type video struct {
-	ID    string `json:"id"`
-	Title string `json:"title"`
-	Bytes int64  `json:"bytes"`
+	ID          string `json:"id"`
+	Title       string `json:"title"`
+	Bytes       int64  `json:"bytes"`
+	ChatID      string `json:"chatId"`
+	Description string `json:"description"`
 }
 
 func openLibrary(ctx context.Context, pool *pgxpool.Pool) (*library, error) {
@@ -57,10 +66,18 @@ func openLibrary(ctx context.Context, pool *pgxpool.Pool) (*library, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	if _, err := pool.Exec(ctx, schema); err != nil {
+	if _, err := pool.Exec(ctx, schema+chatSchema); err != nil {
 		return nil, errors.New("cannot initialize video metadata")
 	}
+	if _, err := pool.Exec(ctx, `INSERT INTO library_chats(owner_hash,id,title,folder)
+ VALUES($1,'library','Медиатека','Обучение') ON CONFLICT DO NOTHING`, l.owner); err != nil {
+		return nil, errors.New("cannot initialize library chat")
+	}
 	l.mux = http.NewServeMux()
+	l.mux.HandleFunc("GET /v1/chats", l.chats)
+	l.mux.HandleFunc("POST /v1/chats", l.saveChat)
+	l.mux.HandleFunc("POST /v1/chats/{id}", l.saveChat)
+	l.mux.HandleFunc("POST /v1/chats/{id}/remove", l.removeChat)
 	l.mux.HandleFunc("GET /v1/videos", l.list)
 	l.mux.HandleFunc("POST /v1/videos", l.create)
 	l.mux.HandleFunc("POST /v1/videos/{id}/complete", l.complete)
@@ -94,7 +111,7 @@ func unavailable(w http.ResponseWriter) {
 }
 
 func (l *library) list(w http.ResponseWriter, r *http.Request) {
-	rows, err := l.pool.Query(r.Context(), "SELECT id,title,bytes FROM library_videos WHERE owner_hash=$1 AND ready_at IS NOT NULL ORDER BY ready_at DESC", l.owner)
+	rows, err := l.pool.Query(r.Context(), "SELECT id,title,bytes,chat_id,description FROM library_videos WHERE owner_hash=$1 AND ready_at IS NOT NULL ORDER BY ready_at DESC", l.owner)
 	if err != nil {
 		unavailable(w)
 		return
@@ -109,8 +126,10 @@ func (l *library) list(w http.ResponseWriter, r *http.Request) {
 
 func (l *library) create(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Title string `json:"title"`
-		Bytes int64  `json:"bytes"`
+		Title       string `json:"title"`
+		Bytes       int64  `json:"bytes"`
+		ChatID      string `json:"chatId"`
+		Description string `json:"description"`
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2048))
 	dec.DisallowUnknownFields()
@@ -119,6 +138,14 @@ func (l *library) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in.Title = strings.TrimSpace(in.Title)
+	if in.ChatID == "" {
+		in.ChatID = "library"
+	}
+	in.Description = strings.TrimSpace(in.Description)
+	if strings.ContainsRune(in.Description, 0) || utf8.RuneCountInString(in.Description) > 600 {
+		http.Error(w, "invalid description", 400)
+		return
+	}
 	if in.Title == "" || utf8.RuneCountInString(in.Title) > 180 || strings.IndexFunc(in.Title, unicode.IsControl) >= 0 || in.Bytes < 1 || in.Bytes > maxVideoBytes {
 		http.Error(w, "invalid title or size", 400)
 		return
@@ -131,9 +158,14 @@ func (l *library) create(w http.ResponseWriter, r *http.Request) {
 		unavailable(w)
 		return
 	}
-	_, err = l.pool.Exec(r.Context(), "INSERT INTO library_videos(id,owner_hash,title,bytes) VALUES($1,$2,$3,$4)", id, l.owner, in.Title, in.Bytes)
+	result, err := l.pool.Exec(r.Context(), `INSERT INTO library_videos(id,owner_hash,title,bytes,chat_id,description)
+	SELECT $1,owner_hash,$3,$4,id,$6 FROM library_chats WHERE owner_hash=$2 AND id=$5 FOR KEY SHARE`, id, l.owner, in.Title, in.Bytes, in.ChatID, in.Description)
 	if err != nil {
 		unavailable(w)
+		return
+	}
+	if result.RowsAffected() == 0 {
+		http.NotFound(w, r)
 		return
 	}
 	respond(w, map[string]string{"id": id, "url": link})

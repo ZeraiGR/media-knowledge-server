@@ -8,6 +8,18 @@ Only expose the API through Tailscale Serve and the existing loopback reverse pr
 
 Native clients send `X-Media-Knowledge: 1` under `/v1/videos` (externally `/api/v1/videos`). POST JSON with `title` and `bytes` for a new ID and a 15-minute PUT URL. Upload the exact length as `video/mp4` (1 GiB maximum). POST to `/{id}/complete` verifies size, content type and S3 version via HEAD. GET lists confirmed videos and GET `/{id}/play` signs that version for 15 minutes. Keep signed URLs out of logs. Interrupted uploads can leave pending metadata or objects. Retain the source file.
 
+## Chats
+
+The same owner and native client checks apply to `/v1/chats`. GET lists chats.
+POST with `title` and `folder` creates a chat. POST to `/{id}` edits it.
+POST to `/{id}/remove` moves its videos, including pending uploads, back to
+the default chat in the same transaction. The default chat cannot be removed.
+
+Existing and legacy uploads belong to the default chat (`library`). New video
+requests accept `chatId` and `description`. The video list includes both fields.
+The existing 2048-byte JSON request limit applies. Schema changes are additive.
+Back up both `library_chats` and `library_videos` with the database.
+
 ## Development
 
 Go 1.25.x. Set DATABASE_URL outside Git, then `go run ./cmd/api`. Validate with `go test -race ./...` and `go vet ./...`. Set TEST_DATABASE_URL to a disposable PostgreSQL instance for the metadata integration test.
