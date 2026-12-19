@@ -85,7 +85,7 @@ func openLibrary(ctx context.Context, pool *pgxpool.Pool) (*library, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	if _, err := pool.Exec(ctx, schema+chatSchema); err != nil {
+	if _, err := pool.Exec(ctx, schema+chatSchema+studySchema); err != nil {
 		return nil, errors.New("cannot initialize video metadata")
 	}
 	if _, err := pool.Exec(ctx, `INSERT INTO library_chats(owner_hash,id,title,folder)
@@ -110,6 +110,10 @@ func openLibrary(ctx context.Context, pool *pgxpool.Pool) (*library, error) {
 	l.mux.HandleFunc("POST /v1/videos/{id}/abort", l.abortUpload)
 	l.mux.HandleFunc("POST /v1/videos/{id}/complete", l.complete)
 	l.mux.HandleFunc("GET /v1/videos/{id}/play", l.play)
+	for _, method := range []string{"GET", "POST"} {
+		l.mux.HandleFunc(method+" /v1/videos/{id}/position", l.position)
+		l.mux.HandleFunc(method+" /v1/videos/{id}/annotations", l.annotations)
+	}
 	return l, nil
 }
 
@@ -122,6 +126,9 @@ func (l *library) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	limit := int64(2048)
+	if strings.HasPrefix(r.URL.Path, "/v1/videos/") && strings.HasSuffix(r.URL.Path, "/annotations") {
+		limit = maxAnnotationBytes
+	}
 	if strings.HasPrefix(r.URL.Path, "/v1/chats/") && strings.HasSuffix(r.URL.Path, "/clear") {
 		limit = maxClearBytes
 	}

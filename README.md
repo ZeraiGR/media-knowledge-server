@@ -81,3 +81,21 @@ and pending uploads remain intact. Clearing works on the default chat too.
 Posts are deleted. Recordings retain the object version and a removal timestamp
 in PostgreSQL. Removed recordings are excluded from both feeds, playback and
 editing. Existing signed links can work until expiry. S3 space is not reclaimed.
+
+## Playback and annotations (API 0.1.7)
+
+GET or POST `/v1/videos/{id}/position` and `/v1/videos/{id}/annotations`
+use the same owner boundary as playback. Pending, foreign and removed
+recordings return 404. The metadata migration adds columns to
+`library_videos` on startup. Both versions start at zero and advance
+independently. Send the last observed version with each update. A 409
+includes the current snapshot for reconciliation.
+
+Position data has `version`, `ms` and `op`. Use a random 32-character
+lowercase hex operation ID for each write and retain it across retries.
+Annotations use `version` and the complete `items` array (1 MiB request
+limit). Each item needs a unique 32-character lowercase hex `id`, a
+`name`, a nonnegative millisecond `ms` value and `tab` (0 note, 1 marker,
+2 fragment). Only fragments have an `end`, strictly greater than `ms`.
+GET annotations with `?since=version` returns only the version when unchanged.
+Deploy the API before the client. No S3 changes are required.

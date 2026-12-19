@@ -174,9 +174,12 @@ func TestLibraryPostgres(t *testing.T) {
 	}
 	call("GET", path+"/play", "", 404)
 	call("POST", path, `{"title":"Урок","description":""}`, 404)
+	call("GET", path+"/position", "", 404)
+	call("GET", path+"/annotations", "", 404)
 	call("POST", path+"/complete", "", 409)
 	head.size = 12
 	call("POST", path+"/complete", "", 204)
+	testStudy(t, path, call)
 	call("POST", path+"/complete", "", 204)
 	if !strings.Contains(call("GET", "", "", 200), "Тест") || !strings.Contains(call("GET", path+"/play", "", 200), "versionId=v1") {
 		t.Fatal("missing video or playback version")
@@ -273,6 +276,8 @@ func TestLibraryPostgres(t *testing.T) {
 	call("GET", "/posts/"+saved.ID, "", 404)
 	call("POST", "/chats/library/materials/videos"+path+"/remove", "", 204)
 	call("POST", "/chats/library/materials/videos"+path+"/remove", "", 404)
+	call("GET", path+"/position", "", 404)
+	call("GET", path+"/annotations", "", 404)
 	call("GET", path+"/play", "", 404)
 	call("POST", path+"/complete", "", 404)
 	call("POST", path, `{"title":"Урок","description":""}`, 404)
@@ -296,6 +301,8 @@ func TestLibraryPostgres(t *testing.T) {
 	call("POST", base+"/materials/videos/pending/remove", "", 404)
 	call("POST", base+"/materials/posts/foreign/remove", "", 404)
 	call("POST", base+"/materials/videos/foreign/remove", "", 404)
+	call("GET", "/foreign/position", "", 404)
+	call("POST", "/foreign/annotations", `{"version":0,"items":[]}`, 404)
 	call("POST", clear, `{}`, 400)
 	call("POST", clear, `{"posts":["post"],"videos":["old"]}`, 409)
 	call("POST", clear, `{"posts":["post"]}`, 409)
