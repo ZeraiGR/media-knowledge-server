@@ -36,6 +36,8 @@ func routes(ping func(context.Context) error, videos *library) http.Handler {
 	if videos != nil {
 		mux.Handle("/v1/chats", videos)
 		mux.Handle("/v1/chats/", videos)
+		mux.Handle("/v1/posts", videos)
+		mux.Handle("/v1/posts/", videos)
 		mux.Handle("/v1/videos", videos)
 		mux.Handle("/v1/videos/", videos)
 	}

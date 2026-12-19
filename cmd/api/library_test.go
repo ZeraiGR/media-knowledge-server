@@ -54,7 +54,7 @@ func TestPresign(t *testing.T) {
 		if method == "GET" {
 			version = "version+1"
 		}
-		raw, err := l.sign(t.Context(), method, "abc", 123, version)
+		raw, err := l.sign(t.Context(), method, "abc", 123, version, "mp4")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -75,7 +75,7 @@ func (s *headTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		return nil, fmt.Errorf("unexpected request")
 	}
 	h := http.Header{}
-	h.Set("Content-Type", "video/mp4")
+	h.Set("Content-Type", mediaTypes[strings.Split(r.URL.Path, ".")[1]])
 	h.Set("X-Amz-Version-Id", "v1")
 	return &http.Response{StatusCode: 200, ContentLength: s.size, Header: h, Body: http.NoBody}, nil
 }
@@ -101,7 +101,7 @@ func TestLibraryPostgres(t *testing.T) {
 	}
 	defer db.Close()
 	if _, err := db.Exec(ctx, "CREATE TEMP TABLE library_videos "+strings.SplitN(schema, "library_videos ", 2)[1]+
-		strings.Replace(chatSchema, "CREATE TABLE", "CREATE TEMP TABLE", 1)); err != nil {
+		strings.Replace(chatSchema, "CREATE TABLE", "CREATE TEMP TABLE", -1)); err != nil {
 		t.Fatal(err)
 	}
 	l, err := openLibrary(ctx, db)
@@ -115,7 +115,7 @@ func TestLibraryPostgres(t *testing.T) {
 	defer func() { http.DefaultTransport = old }()
 	call := func(method, path, body string, want int) string {
 		t.Helper()
-		if !strings.HasPrefix(path, "/chats") {
+		if !strings.HasPrefix(path, "/chats") && !strings.HasPrefix(path, "/posts") {
 			path = "/videos" + path
 		}
 		r := httptest.NewRequest(method, "/v1"+path, strings.NewReader(body))
@@ -179,7 +179,38 @@ func TestLibraryPostgres(t *testing.T) {
 	if !strings.Contains(got, room.ID) || !strings.Contains(got, "Описание") {
 		t.Fatal("video chat missing")
 	}
+	call("POST", "", "{\"format\":\"ogg\",\"title\":\"bad\",\"bytes\":12}", 400)
+	for _, format := range []string{"mp3", "m4a", "wav"} {
+		if err := json.Unmarshal([]byte(call("POST", "", fmt.Sprintf(`{"title":"Sound","bytes":12,"format":%q,"chatId":%q}`, format, room.ID), 200)), &res); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(res["url"], "."+format+"?") {
+			t.Fatal("incorrect audio upload URL")
+		}
+		audioPath := "/" + res["id"]
+		call("POST", audioPath+"/complete", "", 204)
+		if !strings.Contains(call("GET", audioPath+"/play", "", 200), "."+format+"?") {
+			t.Fatal("incorrect audio playback URL")
+		}
+	}
+	call("POST", "/posts", `{"chatId":"library","title":"post","body":" "}`, 400)
+	call("POST", "/posts", `{"chatId":"none","title":"post","body":"hi"}`, 404)
+	var saved post
+	body := strings.Repeat("Markdown ", 410)
+	if err := json.Unmarshal([]byte(call("POST", "/posts", fmt.Sprintf(`{"chatId":%q,"title":"article","body":%q}`, room.ID, body), 200)), &saved); err != nil || saved.Body != body || saved.ChatID != room.ID {
+		t.Fatal("post not saved")
+	}
+	if legacy := call("GET", "", "", 200); strings.Contains(legacy, "article") || strings.Contains(legacy, "Sound") {
+		t.Fatal("unexpected media for old client")
+	}
+	if feed := call("GET", "?materials=1", "", 200); !strings.Contains(feed, "article") || strings.Contains(feed, body) || strings.Count(feed, "Sound") != 3 {
+		t.Fatal("mixed feed")
+	}
+	call("POST", "/posts/"+saved.ID, `{"title":"renamed","body":"**new**"}`, 200)
 	call("POST", "/chats/"+room.ID+"/remove", "", 204)
+	if post := call("GET", "/posts/"+saved.ID, "", 200); !strings.Contains(post, `"chatId":"library"`) || !strings.Contains(post, "**new**") {
+		t.Fatal("missing post after removing chat")
+	}
 	got = call("GET", "", "", 200)
 	if strings.Contains(got, room.ID) || !strings.Contains(got, "Описание") {
 		t.Fatal("video not preserved")

@@ -38,7 +38,16 @@ const chatSchema = `CREATE TABLE IF NOT EXISTS library_chats (
  created_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(owner_hash,id)
 );
 ALTER TABLE library_videos ADD COLUMN IF NOT EXISTS chat_id text NOT NULL DEFAULT 'library',
- ADD COLUMN IF NOT EXISTS description text NOT NULL DEFAULT '';`
+ ADD COLUMN IF NOT EXISTS description text NOT NULL DEFAULT '',
+ ADD COLUMN IF NOT EXISTS format text NOT NULL DEFAULT 'mp4';
+CREATE TABLE IF NOT EXISTS library_posts (
+ owner_hash text NOT NULL, id text PRIMARY KEY, chat_id text NOT NULL,
+ title text NOT NULL, body text NOT NULL, created_at timestamptz NOT NULL DEFAULT now()
+);`
+
+var mediaTypes = map[string]string{
+	"mp4": "video/mp4", "mp3": "audio/mpeg", "m4a": "audio/mp4", "wav": "audio/wav",
+}
 
 type library struct {
 	pool          *pgxpool.Pool
@@ -53,6 +62,7 @@ type video struct {
 	Bytes       int64  `json:"bytes"`
 	ChatID      string `json:"chatId"`
 	Description string `json:"description"`
+	Format      string `json:"format"`
 }
 
 func openLibrary(ctx context.Context, pool *pgxpool.Pool) (*library, error) {
@@ -78,6 +88,9 @@ func openLibrary(ctx context.Context, pool *pgxpool.Pool) (*library, error) {
 	l.mux.HandleFunc("POST /v1/chats", l.saveChat)
 	l.mux.HandleFunc("POST /v1/chats/{id}", l.saveChat)
 	l.mux.HandleFunc("POST /v1/chats/{id}/remove", l.removeChat)
+	l.mux.HandleFunc("POST /v1/posts", l.savePost)
+	l.mux.HandleFunc("POST /v1/posts/{id}", l.savePost)
+	l.mux.HandleFunc("GET /v1/posts/{id}", l.getPost)
 	l.mux.HandleFunc("GET /v1/videos", l.list)
 	l.mux.HandleFunc("POST /v1/videos", l.create)
 	l.mux.HandleFunc("POST /v1/videos/{id}", l.editVideo)
@@ -94,7 +107,11 @@ func (l *library) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
-	if r.ContentLength < 0 || r.ContentLength > 2048 || r.Method != http.MethodPost && r.ContentLength != 0 {
+	limit := int64(2048)
+	if r.URL.Path == "/v1/posts" || strings.HasPrefix(r.URL.Path, "/v1/posts/") {
+		limit = maxPostBytes
+	}
+	if r.ContentLength < 0 || r.ContentLength > limit || r.Method != http.MethodPost && r.ContentLength != 0 {
 		http.Error(w, "metadata only", http.StatusRequestEntityTooLarge)
 		return
 	}
@@ -112,7 +129,17 @@ func unavailable(w http.ResponseWriter) {
 }
 
 func (l *library) list(w http.ResponseWriter, r *http.Request) {
-	rows, err := l.pool.Query(r.Context(), "SELECT id,title,bytes,chat_id,description FROM library_videos WHERE owner_hash=$1 AND ready_at IS NOT NULL ORDER BY ready_at DESC", l.owner)
+	// Legacy clients only know how to play MP4. Return post excerpts in the
+	// mixed feed and fetch full Markdown only when the user opens a post.
+	query := `SELECT id,title,bytes,chat_id,description,format FROM library_videos
+ WHERE owner_hash=$1 AND ready_at IS NOT NULL AND format='mp4' ORDER BY ready_at DESC`
+	if r.URL.Query().Get("materials") == "1" {
+		query = `SELECT id,title,bytes,chat_id,description,format FROM (
+ SELECT id,title,bytes,chat_id,description,format,ready_at FROM library_videos WHERE owner_hash=$1 AND ready_at IS NOT NULL
+ UNION ALL SELECT id,title,0,chat_id,left(body,360),'post',created_at FROM library_posts WHERE owner_hash=$1
+ ) entries ORDER BY ready_at DESC,id`
+	}
+	rows, err := l.pool.Query(r.Context(), query, l.owner)
 	if err != nil {
 		unavailable(w)
 		return
@@ -145,8 +172,8 @@ func (l *library) editVideo(w http.ResponseWriter, r *http.Request) {
 	var v video
 	err := l.pool.QueryRow(r.Context(), `UPDATE library_videos SET title=$3,description=$4
 		WHERE owner_hash=$1 AND id=$2 AND ready_at IS NOT NULL
-		RETURNING id,title,bytes,chat_id,description`, l.owner, r.PathValue("id"), title, description).
-		Scan(&v.ID, &v.Title, &v.Bytes, &v.ChatID, &v.Description)
+		RETURNING id,title,bytes,chat_id,description,format`, l.owner, r.PathValue("id"), title, description).
+		Scan(&v.ID, &v.Title, &v.Bytes, &v.ChatID, &v.Description, &v.Format)
 	if errors.Is(err, pgx.ErrNoRows) {
 		http.NotFound(w, r)
 	} else if err != nil {
@@ -162,11 +189,19 @@ func (l *library) create(w http.ResponseWriter, r *http.Request) {
 		Bytes       int64  `json:"bytes"`
 		ChatID      string `json:"chatId"`
 		Description string `json:"description"`
+		Format      string `json:"format"`
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2048))
 	dec.DisallowUnknownFields()
 	if r.Header.Get("Content-Type") != "application/json" || dec.Decode(&in) != nil || dec.Decode(new(any)) != io.EOF {
 		http.Error(w, "expected video metadata", 400)
+		return
+	}
+	if in.Format == "" {
+		in.Format = "mp4"
+	}
+	if _, ok := mediaTypes[in.Format]; !ok {
+		http.Error(w, "invalid media format", 400)
 		return
 	}
 	in.Title = strings.TrimSpace(in.Title)
@@ -185,13 +220,13 @@ func (l *library) create(w http.ResponseWriter, r *http.Request) {
 	var random [16]byte
 	rand.Read(random[:])
 	id := hex.EncodeToString(random[:])
-	link, err := l.sign(r.Context(), "PUT", id, in.Bytes, "")
+	link, err := l.sign(r.Context(), "PUT", id, in.Bytes, "", in.Format)
 	if err != nil {
 		unavailable(w)
 		return
 	}
-	result, err := l.pool.Exec(r.Context(), `INSERT INTO library_videos(id,owner_hash,title,bytes,chat_id,description)
-	SELECT $1,owner_hash,$3,$4,id,$6 FROM library_chats WHERE owner_hash=$2 AND id=$5 FOR KEY SHARE`, id, l.owner, in.Title, in.Bytes, in.ChatID, in.Description)
+	result, err := l.pool.Exec(r.Context(), `INSERT INTO library_videos(id,owner_hash,title,bytes,chat_id,description,format)
+	SELECT $1,owner_hash,$3,$4,id,$6,$7 FROM library_chats WHERE owner_hash=$2 AND id=$5 FOR KEY SHARE`, id, l.owner, in.Title, in.Bytes, in.ChatID, in.Description, in.Format)
 	if err != nil {
 		unavailable(w)
 		return
@@ -207,7 +242,8 @@ func (l *library) complete(w http.ResponseWriter, r *http.Request) {
 	ctx, id := r.Context(), r.PathValue("id")
 	var size int64
 	var ready bool
-	err := l.pool.QueryRow(ctx, "SELECT bytes,ready_at IS NOT NULL FROM library_videos WHERE id=$1 AND owner_hash=$2", id, l.owner).Scan(&size, &ready)
+	var format string
+	err := l.pool.QueryRow(ctx, "SELECT bytes,ready_at IS NOT NULL,format FROM library_videos WHERE id=$1 AND owner_hash=$2", id, l.owner).Scan(&size, &ready, &format)
 	if errors.Is(err, pgx.ErrNoRows) {
 		http.NotFound(w, r)
 		return
@@ -220,7 +256,7 @@ func (l *library) complete(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(204)
 		return
 	}
-	link, err := l.sign(ctx, "HEAD", id, 0, "")
+	link, err := l.sign(ctx, "HEAD", id, 0, "", format)
 	if err != nil {
 		unavailable(w)
 		return
@@ -238,7 +274,7 @@ func (l *library) complete(w http.ResponseWriter, r *http.Request) {
 	}
 	defer res.Body.Close()
 	version := res.Header.Get("X-Amz-Version-Id")
-	if res.StatusCode != 200 || res.ContentLength != size || res.Header.Get("Content-Type") != "video/mp4" || version == "" || version == "null" {
+	if res.StatusCode != 200 || res.ContentLength != size || res.Header.Get("Content-Type") != mediaTypes[format] || version == "" || version == "null" {
 		http.Error(w, "upload not confirmed", 409)
 		return
 	}
@@ -252,8 +288,8 @@ func (l *library) complete(w http.ResponseWriter, r *http.Request) {
 
 func (l *library) play(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	var version string
-	err := l.pool.QueryRow(r.Context(), "SELECT object_version FROM library_videos WHERE id=$1 AND owner_hash=$2 AND ready_at IS NOT NULL", id, l.owner).Scan(&version)
+	var version, format string
+	err := l.pool.QueryRow(r.Context(), "SELECT object_version,format FROM library_videos WHERE id=$1 AND owner_hash=$2 AND ready_at IS NOT NULL", id, l.owner).Scan(&version, &format)
 	if errors.Is(err, pgx.ErrNoRows) {
 		http.NotFound(w, r)
 		return
@@ -262,7 +298,7 @@ func (l *library) play(w http.ResponseWriter, r *http.Request) {
 		unavailable(w)
 		return
 	}
-	link, err := l.sign(r.Context(), "GET", id, 0, version)
+	link, err := l.sign(r.Context(), "GET", id, 0, version, format)
 	if err != nil {
 		unavailable(w)
 		return
@@ -270,7 +306,11 @@ func (l *library) play(w http.ResponseWriter, r *http.Request) {
 	respond(w, map[string]string{"url": link})
 }
 
-func (l *library) sign(ctx context.Context, method, id string, size int64, version string) (string, error) {
+func (l *library) sign(ctx context.Context, method, id string, size int64, version, format string) (string, error) {
+	contentType, ok := mediaTypes[format]
+	if !ok {
+		return "", errors.New("invalid media format")
+	}
 	ttl := 900
 	if method == "HEAD" {
 		ttl = 60
@@ -279,13 +319,13 @@ func (l *library) sign(ctx context.Context, method, id string, size int64, versi
 	if version != "" {
 		query.Set("versionId", version)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, "https://storage.yandexcloud.net/"+l.bucket+"/videos/"+id+".mp4?"+query.Encode(), nil)
+	req, err := http.NewRequestWithContext(ctx, method, "https://storage.yandexcloud.net/"+l.bucket+"/videos/"+id+"."+format+"?"+query.Encode(), nil)
 	if err != nil {
 		return "", err
 	}
 	if method == "PUT" {
 		req.ContentLength = size
-		req.Header.Set("Content-Type", "video/mp4")
+		req.Header.Set("Content-Type", contentType)
 	}
 	signed, _, err := v4.NewSigner().PresignHTTP(ctx, l.creds, req, "UNSIGNED-PAYLOAD", "s3", "ru-central1", time.Now())
 	return signed, err

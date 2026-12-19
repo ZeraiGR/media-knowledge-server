@@ -96,6 +96,10 @@ func (l *library) removeChat(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	if _, err = tx.Exec(ctx, "UPDATE library_posts SET chat_id='library' WHERE owner_hash=$1 AND chat_id=$2", l.owner, id); err != nil {
+		unavailable(w)
+		return
+	}
 	if _, err = tx.Exec(ctx, "UPDATE library_videos SET chat_id='library' WHERE owner_hash=$1 AND chat_id=$2", l.owner, id); err != nil || tx.Commit(ctx) != nil {
 		unavailable(w)
 		return

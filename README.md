@@ -6,13 +6,13 @@ Go API for a private video library, process health (`GET /healthz`) and PostgreS
 
 Only expose the API through Tailscale Serve and the existing loopback reverse proxy. Serve strips user-supplied identity headers and supplies the signed-in user's login. Do not expose the upstream port to other networks. Configure `MK_OWNER_SHA256` with the lowercase SHA-256 hex of that exact login, plus `MK_BUCKET`, `MK_ACCESS_KEY_ID` and `MK_SECRET_ACCESS_KEY` on the server. With no library configuration the API serves only health checks. The configured API creates `library_videos` on first start.
 
-Native clients send `X-Media-Knowledge: 1` under `/v1/videos` (externally `/api/v1/videos`). POST JSON with `title` and `bytes` for a new ID and a 15-minute PUT URL. Upload the exact length as `video/mp4` (1 GiB maximum). POST to `/{id}/complete` verifies size, content type and S3 version via HEAD. GET lists confirmed videos and GET `/{id}/play` signs that version for 15 minutes. Keep signed URLs out of logs. Interrupted uploads can leave pending metadata or objects. Retain the source file.
+Native clients send `X-Media-Knowledge: 1` under `/v1/videos` (externally `/api/v1/videos`). POST JSON with `title` and `bytes` for a new ID and a 15-minute PUT URL. Upload the exact length (1 GiB maximum). Set `format` to `mp4` (default), `mp3`, `m4a` or `wav` and send the corresponding Content-Type `video/mp4`, `audio/mpeg`, `audio/mp4` or `audio/wav`. POST to `/{id}/complete` verifies size, content type and S3 version via HEAD. GET lists confirmed videos and GET `/{id}/play` signs that version for 15 minutes. Keep signed URLs out of logs. Interrupted uploads can leave pending metadata or objects. Retain the source file.
 
 ## Chats
 
 The same owner and native client checks apply to `/v1/chats`. GET lists chats.
 POST with `title` and `folder` creates a chat. POST to `/{id}` edits it.
-POST to `/{id}/remove` moves its videos, including pending uploads, back to
+POST to `/{id}/remove` moves posts and media, including pending uploads, back to
 the default chat in the same transaction. The default chat cannot be removed.
 
 Existing and legacy uploads belong to the default chat (`library`). New video
@@ -20,9 +20,19 @@ requests accept `chatId` and `description`. The video list includes both fields.
 POST to `/v1/videos/{id}` with `title` and `description` updates a confirmed
 recording and returns the updated list entry. The chat, object version, ID
 and byte count stay unchanged. Deploy this API before enabling the pencil
-in the client. No schema migration is required.
+in the client. At startup existing recordings default to `mp4`.
 The existing 2048-byte JSON request limit applies. Schema changes are additive.
-Back up both `library_chats` and `library_videos` with the database.
+Back up `library_chats`, `library_videos` and `library_posts` with the database.
+
+## Posts and audio (API 0.1.4)
+
+Use GET `/v1/videos?materials=1` for the combined feed. Without this parameter
+only MP4 files are returned for compatibility. Items with format `post`
+carry the first 360 characters in `description`. Fetch full Markdown with
+GET `/v1/posts/{id}`. POST `/v1/posts` with `chatId`, `title` and `body` creates
+a post. POST `/v1/posts/{id}` updates its title and body without changing chats.
+These routes require the same owner and client headers. Only post payloads
+allow up to 64 KiB of JSON. Post text stays in PostgreSQL.
 
 ## Development
 
