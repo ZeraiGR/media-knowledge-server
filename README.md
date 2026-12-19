@@ -15,6 +15,11 @@ POST with `title` and `folder` creates a chat. POST to `/{id}` edits it.
 POST to `/{id}/remove` moves posts and media, including pending uploads, back to
 the default chat in the same transaction. The default chat cannot be removed.
 
+API 0.1.5 accepts POST `/v1/chats/move-folder` with `from`, `to` and the
+positive chat `count` shown to the owner. It changes only the owner's folder
+labels in one transaction. A count mismatch rolls back with 409. Empty folders
+and the order of tabs stay on the device. Renaming uses the same operation.
+
 Existing and legacy uploads belong to the default chat (`library`). New video
 requests accept `chatId` and `description`. The video list includes both fields.
 POST to `/v1/videos/{id}` with `title` and `description` updates a confirmed

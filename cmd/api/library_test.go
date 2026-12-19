@@ -207,6 +207,23 @@ func TestLibraryPostgres(t *testing.T) {
 		t.Fatal("mixed feed")
 	}
 	call("POST", "/posts/"+saved.ID, `{"title":"renamed","body":"**new**"}`, 200)
+	const move = "/chats/move-folder"
+	call("POST", move, `{"from":"Работа","to":"Работа","count":1}`, 400)
+	call("POST", move, `{"from":"Работа","to":" ","count":1}`, 400)
+	call("POST", move, `{"from":"Работа","to":"Личное"}`, 400)
+	before := call("GET", "/chats", "", 200)
+	call("POST", move, `{"from":"Работа","to":"Личное","count":2}`, 409)
+	if call("GET", "/chats", "", 200) != before {
+		t.Fatal("stale transfer changed a chat")
+	}
+	call("POST", move, `{"from":"Работа","to":"Обучение","count":1}`, 204)
+	call("POST", move, `{"from":"Обучение","to":"Личное","count":2}`, 204)
+	if got := call("GET", "/chats", "", 200); strings.Count(got, `"folder":"Личное"`) != 2 || !strings.Contains(got, "Уроки") {
+		t.Fatal("transfer did not preserve both chats")
+	}
+	if !strings.Contains(call("GET", "/posts/"+saved.ID, "", 200), room.ID) || !strings.Contains(call("GET", "", "", 200), room.ID) {
+		t.Fatal("transfer changed material associations")
+	}
 	call("POST", "/chats/"+room.ID+"/remove", "", 204)
 	if post := call("GET", "/posts/"+saved.ID, "", 200); !strings.Contains(post, `"chatId":"library"`) || !strings.Contains(post, "**new**") {
 		t.Fatal("missing post after removing chat")

@@ -73,6 +73,50 @@ func (l *library) saveChat(w http.ResponseWriter, r *http.Request) {
 	respond(w, c)
 }
 
+// Folder names live on chats. Move all of them or none if the count changed
+// while the owner was confirming the transfer on another device.
+func (l *library) moveFolder(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		From  string `json:"from"`
+		To    string `json:"to"`
+		Count int64  `json:"count"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2048))
+	dec.DisallowUnknownFields()
+	if r.Header.Get("Content-Type") != "application/json" || dec.Decode(&in) != nil || dec.Decode(new(any)) != io.EOF ||
+		in.Count <= 0 || in.From == in.To {
+		http.Error(w, "expected folder transfer", 400)
+		return
+	}
+	for _, name := range []string{in.From, in.To} {
+		if name == "" || name != strings.TrimSpace(name) || utf8.RuneCountInString(name) > 80 || strings.IndexFunc(name, unicode.IsControl) >= 0 {
+			http.Error(w, "invalid folder", 400)
+			return
+		}
+	}
+	ctx := r.Context()
+	tx, err := l.pool.Begin(ctx)
+	if err != nil {
+		unavailable(w)
+		return
+	}
+	defer tx.Rollback(ctx)
+	res, err := tx.Exec(ctx, "UPDATE library_chats SET folder=$3 WHERE owner_hash=$1 AND folder=$2", l.owner, in.From, in.To)
+	if err != nil {
+		unavailable(w)
+		return
+	}
+	if res.RowsAffected() != in.Count {
+		http.Error(w, "folder changed", http.StatusConflict)
+		return
+	}
+	if err = tx.Commit(ctx); err != nil {
+		unavailable(w)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // Removing a chat preserves confirmed and in-flight videos in the original library.
 func (l *library) removeChat(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")

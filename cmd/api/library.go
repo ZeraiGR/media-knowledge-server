@@ -87,6 +87,7 @@ func openLibrary(ctx context.Context, pool *pgxpool.Pool) (*library, error) {
 	l.mux.HandleFunc("GET /v1/chats", l.chats)
 	l.mux.HandleFunc("POST /v1/chats", l.saveChat)
 	l.mux.HandleFunc("POST /v1/chats/{id}", l.saveChat)
+	l.mux.HandleFunc("POST /v1/chats/move-folder", l.moveFolder)
 	l.mux.HandleFunc("POST /v1/chats/{id}/remove", l.removeChat)
 	l.mux.HandleFunc("POST /v1/posts", l.savePost)
 	l.mux.HandleFunc("POST /v1/posts/{id}", l.savePost)
