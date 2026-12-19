@@ -6,7 +6,7 @@ Go API for a private video library, process health (`GET /healthz`) and PostgreS
 
 Only expose the API through Tailscale Serve and the existing loopback reverse proxy. Serve strips user-supplied identity headers and supplies the signed-in user's login. Do not expose the upstream port to other networks. Configure `MK_OWNER_SHA256` with the lowercase SHA-256 hex of that exact login, plus `MK_BUCKET`, `MK_ACCESS_KEY_ID` and `MK_SECRET_ACCESS_KEY` on the server. With no library configuration the API serves only health checks. The configured API creates `library_videos` on first start.
 
-Native clients send `X-Media-Knowledge: 1` under `/v1/videos` (externally `/api/v1/videos`). POST JSON with `title` and `bytes` for a new ID and a 15-minute PUT URL. Upload the exact length (1 GiB maximum). Set `format` to `mp4` (default), `mp3`, `m4a` or `wav` and send the corresponding Content-Type `video/mp4`, `audio/mpeg`, `audio/mp4` or `audio/wav`. POST to `/{id}/complete` verifies size, content type and S3 version via HEAD. GET lists confirmed videos and GET `/{id}/play` signs that version for 15 minutes. Keep signed URLs out of logs. Interrupted uploads can leave pending metadata or objects. Retain the source file.
+Native clients send `X-Media-Knowledge: 1` under `/v1/videos` (externally `/api/v1/videos`). POST JSON with `title` and `bytes` for a new ID. Up to 1 GiB the response contains one 15-minute PUT URL. Upload the exact length. Set `format` to `mp4` (default), `mp3`, `m4a` or `wav` and send the corresponding Content-Type `video/mp4`, `audio/mpeg`, `audio/mp4` or `audio/wav`. POST to `/{id}/complete` verifies size, content type and S3 version via HEAD. GET lists confirmed videos and GET `/{id}/play` signs that version for 15 minutes. Keep signed URLs out of logs. Interrupted uploads can leave pending metadata or objects. Retain the source file.
 
 ## Chats
 
@@ -52,3 +52,32 @@ Push a stable `vX.Y.Z` tag. CI checks the code, builds linux/amd64, pushes a GHC
 [Architecture and infrastructure](https://github.com/ZeraiGR/media-knowledge) · [Release and deployment guide](https://github.com/ZeraiGR/media-knowledge/blob/main/docs/infrastructure.md) · [GitHub Project](https://github.com/users/ZeraiGR/projects/1) · [Detailed documentation](https://github.com/ZeraiGR/personal-docs/tree/main/src/content/docs/personal/media-knowledge)
 
 Secrets, private deployment addresses, owner media and local AI models stay outside Git.
+
+## Large recordings (API 0.1.6)
+
+Above 1 GiB, POST /v1/videos initializes a [multipart upload](https://yandex.cloud/en/docs/storage/concepts/multipart)
+and returns the recording ID and partSize in bytes. Use POST
+`/v1/videos/{id}/parts/{number}` to obtain a 15-minute URL just before each PUT.
+Numbers start at 1. Send the exact range length and media type. Supply the PUT
+response ETags in order as `{"etags":["...","..."]}` to POST `/{id}/complete`.
+Retry confirmation if necessary. The API publishes metadata only after HEAD
+confirms the final object size, type and version. POST `/{id}/abort` cancels
+an unfinished multipart upload. The API needs permission to start, complete
+and abort uploads. Check for abandoned uploads after unexpected shutdowns.
+At startup the API replaces the legacy bytes constraint with a positive
+size check. Deploy this API before the new client and retain the original file.
+
+## Removing materials (API 0.1.6)
+
+POST `/v1/chats/{id}/materials/posts/{item}/remove` or
+`/v1/chats/{id}/materials/videos/{item}/remove` removes one item from its
+original chat. The videos route also covers audio. POST `/v1/chats/{id}/clear`
+with `{"posts":["post-id"],"videos":["recording-id"]}` removes the entire
+confirmed feed, including search results outside the current view. At least
+one ID is required. The maximum JSON size is 1 MiB. Any difference in either
+ID set rolls back the transaction with 409. Success returns 204. Other chats
+and pending uploads remain intact. Clearing works on the default chat too.
+
+Posts are deleted. Recordings retain the object version and a removal timestamp
+in PostgreSQL. Removed recordings are excluded from both feeds, playback and
+editing. Existing signed links can work until expiry. S3 space is not reclaimed.

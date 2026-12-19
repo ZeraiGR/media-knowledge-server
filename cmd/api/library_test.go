@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"encoding/xml"
 	"fmt"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -31,7 +32,7 @@ func TestLibraryBoundary(t *testing.T) {
 		{"owner@example.org", "", "", "", 403},
 		{"owner@example.org", "1", "https://unrelated.example", "", 403},
 		{"owner@example.org", "1", "", strings.Repeat("x", 2049), 413},
-		{"owner@example.org", "1", "", `{"title":"Test","bytes":1073741825}`, 400},
+		{"owner@example.org", "1", "", `{"title":"Test","bytes":5497558138881}`, 400},
 		{"owner@example.org", "1", "", `{"title":"Test","bytes":1,"id":"override"}`, 400},
 		{"owner@example.org", "1", "", `{"title":" ","bytes":1}`, 400},
 	} {
@@ -68,11 +69,43 @@ func TestPresign(t *testing.T) {
 	}
 }
 
-type headTransport struct{ size int64 }
+type headTransport struct {
+	size      int64
+	manifest  completeMultipartUpload
+	aborted   bool
+	completed bool
+}
 
 func (s *headTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	if r.Method != "HEAD" || r.URL.Host != "storage.yandexcloud.net" {
-		return nil, fmt.Errorf("unexpected request")
+	if r.URL.Host != "storage.yandexcloud.net" {
+		return nil, fmt.Errorf("unexpected host")
+	}
+	if r.Method != "HEAD" {
+		if r.Header.Get("Authorization") == "" {
+			return nil, fmt.Errorf("missing signature")
+		}
+		q := r.URL.Query()
+		reply := func(status int, xml string) (*http.Response, error) {
+			return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(xml))}, nil
+		}
+		if r.Method == "POST" && q.Has("uploads") && r.Header.Get("Content-Type") == "video/mp4" {
+			return reply(200, "<InitiateMultipartUploadResult><UploadId>upload+1</UploadId></InitiateMultipartUploadResult>")
+		}
+		if q.Get("uploadId") != "upload+1" {
+			return nil, fmt.Errorf("wrong upload")
+		}
+		if r.Method == "DELETE" {
+			s.aborted = true
+			return reply(204, "")
+		}
+		if s.completed {
+			return reply(404, "<Error/>")
+		}
+		if err := xml.NewDecoder(r.Body).Decode(&s.manifest); err != nil {
+			return nil, err
+		}
+		s.completed = true
+		return reply(200, "<CompleteMultipartUploadResult/>")
 	}
 	h := http.Header{}
 	h.Set("Content-Type", mediaTypes[strings.Split(r.URL.Path, ".")[1]])
@@ -100,7 +133,8 @@ func TestLibraryPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if _, err := db.Exec(ctx, "CREATE TEMP TABLE library_videos "+strings.SplitN(schema, "library_videos ", 2)[1]+
+	legacySchema := strings.Replace(schema, "CONSTRAINT library_videos_positive_bytes CHECK (bytes > 0)", "CHECK (bytes > 0 AND bytes <= 1073741824)", 1)
+	if _, err := db.Exec(ctx, "CREATE TEMP TABLE library_videos "+strings.SplitN(legacySchema, "library_videos ", 2)[1]+
 		strings.Replace(chatSchema, "CREATE TABLE", "CREATE TEMP TABLE", -1)); err != nil {
 		t.Fatal(err)
 	}
@@ -231,5 +265,107 @@ func TestLibraryPostgres(t *testing.T) {
 	got = call("GET", "", "", 200)
 	if strings.Contains(got, room.ID) || !strings.Contains(got, "Описание") {
 		t.Fatal("video not preserved")
+	}
+
+	// Removing a single entry must match both chat and owner, including after a move.
+	call("POST", "/chats/"+room.ID+"/materials/posts/"+saved.ID+"/remove", "", 404)
+	call("POST", "/chats/library/materials/posts/"+saved.ID+"/remove", "", 204)
+	call("GET", "/posts/"+saved.ID, "", 404)
+	call("POST", "/chats/library/materials/videos"+path+"/remove", "", 204)
+	call("POST", "/chats/library/materials/videos"+path+"/remove", "", 404)
+	call("GET", path+"/play", "", 404)
+	call("POST", path+"/complete", "", 404)
+	call("POST", path, `{"title":"Урок","description":""}`, 404)
+	if strings.Contains(call("GET", "", "", 200), path[1:]) {
+		t.Fatal("removed video in legacy feed")
+	}
+
+	gotAfterSingle := call("GET", "", "", 200)
+	if err := json.Unmarshal([]byte(call("POST", "/chats", `{"title":"Очистка","folder":"Работа"}`, 200)), &room); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO library_posts (owner_hash,id,chat_id,title,body) VALUES($1,'post',$2,'one','text'),('other','foreign',$2,'foreign','text')`, testOwner, room.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO library_videos(owner_hash,id,chat_id,title,bytes,format,ready_at,object_version)
+	VALUES($1,'audio',$2,'audio',10,'wav',now(),'v2'),($1,'pending',$2,'pending',10,'mp4',NULL,NULL),('other','foreign',$2,'foreign',10,'mp4',now(),'v1')`, testOwner, room.ID); err != nil {
+		t.Fatal(err)
+	}
+	base := "/chats/" + room.ID
+	clear := base + "/clear"
+	call("POST", base+"/materials/videos/pending/remove", "", 404)
+	call("POST", base+"/materials/posts/foreign/remove", "", 404)
+	call("POST", base+"/materials/videos/foreign/remove", "", 404)
+	call("POST", clear, `{}`, 400)
+	call("POST", clear, `{"posts":["post"],"videos":["old"]}`, 409)
+	call("POST", clear, `{"posts":["post"]}`, 409)
+	call("GET", "/posts/post", "", 200)
+	call("GET", "/audio/play", "", 200)
+	call("POST", clear, `{"posts":["post"],"videos":["audio"]}`, 204)
+	call("GET", "/posts/post", "", 404)
+	call("GET", "/audio/play", "", 404)
+	if !strings.Contains(call("GET", "/chats", "", 200), room.ID) || strings.Contains(call("GET", "?materials=1", "", 200), room.ID) || call("GET", "", "", 200) != gotAfterSingle {
+		t.Fatal("clear affected chat or unrelated entries")
+	}
+	var intact bool
+	if err := db.QueryRow(ctx, `SELECT
+	  EXISTS(SELECT FROM library_videos WHERE id='pending' AND removed_at IS NULL)
+	  AND EXISTS(SELECT FROM library_videos WHERE id='foreign' AND removed_at IS NULL)
+	  AND EXISTS(SELECT FROM library_posts WHERE id='foreign')
+	  AND EXISTS(SELECT FROM library_videos WHERE id='audio' AND removed_at IS NOT NULL AND object_version='v2')`).Scan(&intact); err != nil || !intact {
+		t.Fatal("pending, foreign or version metadata lost", err)
+	}
+
+	// A database created by the previous release accepts a 6 GiB + 1 byte recording after migration.
+	const big = 6<<30 + 1
+	start := func() string {
+		var upload struct {
+			ID       string
+			PartSize int64
+		}
+		data := call("POST", "", fmt.Sprintf(`{"title":"large","bytes":%d}`, big), 200)
+		if json.Unmarshal([]byte(data), &upload) != nil || upload.ID == "" || upload.PartSize != 64<<20 {
+			t.Fatal("bad multipart metadata")
+		}
+		return "/" + upload.ID
+	}
+	id := start()
+	call("POST", id+"/parts/0", "", 400)
+	call("POST", id+"/parts/98", "", 400)
+	for _, n := range []string{"1", "97"} {
+		var info map[string]string
+		if json.Unmarshal([]byte(call("POST", id+"/parts/"+n, "", 200)), &info) != nil {
+			t.Fatal("bad part response")
+		}
+		link, err := url.Parse(info["url"])
+		if err != nil || link.Query().Get("partNumber") != n || link.Query().Get("uploadId") != "upload+1" || link.Query().Get("X-Amz-SignedHeaders") != "content-length;content-type;host" {
+			t.Fatal("invalid part URL")
+		}
+	}
+	call("POST", id+"/complete", `{"etags":["short"]}`, 400)
+	tags := make([]string, 97)
+	for i := range tags {
+		tags[i] = fmt.Sprintf("\"tag-%d\"", i+1)
+	}
+	manifest, _ := json.Marshal(map[string]any{"etags": tags})
+	head.size = big - 1
+	call("POST", id+"/complete", string(manifest), 409)
+	if len(head.manifest.Parts) != 97 || head.manifest.Parts[96].PartNumber != 97 || head.manifest.Parts[0].ETag != tags[0] {
+		t.Fatal("manifest corrupted")
+	}
+	call("GET", id+"/play", "", 404)
+	head.size = big
+	call("POST", id+"/complete", string(manifest), 204)
+	call("GET", id+"/play", "", 200)
+	call("POST", id+"/parts/1", "", 404)
+	call("POST", id+"/abort", "", 404)
+	other := start()
+	call("POST", other+"/abort", "", 204)
+	if !head.aborted {
+		t.Fatal("missing abort")
+	}
+	call("POST", other+"/parts/1", "", 404)
+	if (maxVideoBytes+partSize(maxVideoBytes)-1)/partSize(maxVideoBytes) > 10000 {
+		t.Fatal("too many parts")
 	}
 }

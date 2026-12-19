@@ -144,7 +144,7 @@ func (l *library) removeChat(w http.ResponseWriter, r *http.Request) {
 		unavailable(w)
 		return
 	}
-	if _, err = tx.Exec(ctx, "UPDATE library_videos SET chat_id='library' WHERE owner_hash=$1 AND chat_id=$2", l.owner, id); err != nil || tx.Commit(ctx) != nil {
+	if _, err = tx.Exec(ctx, "UPDATE library_videos SET chat_id='library' WHERE owner_hash=$1 AND chat_id=$2 AND removed_at IS NULL", l.owner, id); err != nil || tx.Commit(ctx) != nil {
 		unavailable(w)
 		return
 	}
