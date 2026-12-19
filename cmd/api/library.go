@@ -80,6 +80,7 @@ func openLibrary(ctx context.Context, pool *pgxpool.Pool) (*library, error) {
 	l.mux.HandleFunc("POST /v1/chats/{id}/remove", l.removeChat)
 	l.mux.HandleFunc("GET /v1/videos", l.list)
 	l.mux.HandleFunc("POST /v1/videos", l.create)
+	l.mux.HandleFunc("POST /v1/videos/{id}", l.editVideo)
 	l.mux.HandleFunc("POST /v1/videos/{id}/complete", l.complete)
 	l.mux.HandleFunc("GET /v1/videos/{id}/play", l.play)
 	return l, nil
@@ -122,6 +123,37 @@ func (l *library) list(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	respond(w, videos)
+}
+
+func (l *library) editVideo(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Title       string  `json:"title"`
+		Description *string `json:"description"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2048))
+	dec.DisallowUnknownFields()
+	if r.Header.Get("Content-Type") != "application/json" || dec.Decode(&in) != nil || dec.Decode(new(any)) != io.EOF || in.Description == nil {
+		http.Error(w, "expected title and description", http.StatusBadRequest)
+		return
+	}
+	title, description := strings.TrimSpace(in.Title), strings.TrimSpace(*in.Description)
+	if title == "" || utf8.RuneCountInString(title) > 180 || strings.IndexFunc(title, unicode.IsControl) >= 0 ||
+		utf8.RuneCountInString(description) > 600 || strings.ContainsRune(description, 0) {
+		http.Error(w, "invalid video metadata", http.StatusBadRequest)
+		return
+	}
+	var v video
+	err := l.pool.QueryRow(r.Context(), `UPDATE library_videos SET title=$3,description=$4
+		WHERE owner_hash=$1 AND id=$2 AND ready_at IS NOT NULL
+		RETURNING id,title,bytes,chat_id,description`, l.owner, r.PathValue("id"), title, description).
+		Scan(&v.ID, &v.Title, &v.Bytes, &v.ChatID, &v.Description)
+	if errors.Is(err, pgx.ErrNoRows) {
+		http.NotFound(w, r)
+	} else if err != nil {
+		unavailable(w)
+	} else {
+		respond(w, v)
+	}
 }
 
 func (l *library) create(w http.ResponseWriter, r *http.Request) {

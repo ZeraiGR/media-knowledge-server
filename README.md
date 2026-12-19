@@ -17,6 +17,10 @@ the default chat in the same transaction. The default chat cannot be removed.
 
 Existing and legacy uploads belong to the default chat (`library`). New video
 requests accept `chatId` and `description`. The video list includes both fields.
+POST to `/v1/videos/{id}` with `title` and `description` updates a confirmed
+recording and returns the updated list entry. The chat, object version, ID
+and byte count stay unchanged. Deploy this API before enabling the pencil
+in the client. No schema migration is required.
 The existing 2048-byte JSON request limit applies. Schema changes are additive.
 Back up both `library_chats` and `library_videos` with the database.
 

@@ -139,6 +139,7 @@ func TestLibraryPostgres(t *testing.T) {
 		t.Fatal("pending video visible")
 	}
 	call("GET", path+"/play", "", 404)
+	call("POST", path, `{"title":"Урок","description":""}`, 404)
 	call("POST", path+"/complete", "", 409)
 	head.size = 12
 	call("POST", path+"/complete", "", 204)
@@ -148,6 +149,16 @@ func TestLibraryPostgres(t *testing.T) {
 	}
 	if !strings.Contains(call("GET", "", "", 200), `"chatId":"library"`) {
 		t.Fatal("missing default chat")
+	}
+	call("POST", path, `{"title":" ","description":""}`, 400)
+	call("POST", path, `{"title":"Новый","description":"","bytes":9}`, 400)
+	call("POST", path, `{"title":"Новый"}`, 400)
+	call("POST", path, `{"title":"Новый","description":"`+strings.Repeat("x", 601)+`"}`, 400)
+	var edited video
+	if err := json.Unmarshal([]byte(call("POST", path, `{"title":" Урок ","description":" Часть 1 "}`, 200)), &edited); err != nil ||
+		edited.Title != "Урок" || edited.Description != "Часть 1" || edited.Bytes != 12 || edited.ChatID != "library" || edited.ID != res["id"] ||
+		!strings.Contains(call("GET", "", "", 200), "Часть 1") || !strings.Contains(call("GET", path+"/play", "", 200), "versionId=v1") {
+		t.Fatal("edit changed the recording or failed to persist metadata")
 	}
 	call("POST", "/chats", `{"title":" ","folder":"Обучение"}`, 400)
 	call("POST", "/chats/library/remove", "", 409)
