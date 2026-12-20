@@ -64,6 +64,7 @@ type library struct {
 	accountID     string
 	creds         aws.Credentials
 	mux           *http.ServeMux
+	reader        *http.ServeMux
 }
 
 type video struct {
@@ -103,6 +104,12 @@ func openLibrary(ctx context.Context, pool *pgxpool.Pool) (*library, error) {
 		return nil, errors.New("cannot read account")
 	}
 	l.mux = http.NewServeMux()
+	if os.Getenv("MK_READER_ACCESS") == "1" {
+		if _, err := pool.Exec(ctx, invitationSchema); err != nil {
+			return nil, errors.New("cannot initialize invitations")
+		}
+		l.registerInvitations()
+	}
 	l.mux.HandleFunc("GET /v1/plan", l.plan)
 	l.mux.HandleFunc("POST /v1/plan", l.plan)
 	l.mux.HandleFunc("GET /v1/workspace", l.workspace)

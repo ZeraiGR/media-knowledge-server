@@ -125,6 +125,7 @@ func TestLibraryPostgres(t *testing.T) {
 		t.Skip("requires disposable PostgreSQL")
 	}
 	t.Setenv("MK_OWNER_SHA256", testOwner)
+	t.Setenv("MK_READER_ACCESS", "")
 	t.Setenv("MK_BUCKET", "example")
 	t.Setenv("MK_ACCESS_KEY_ID", "key")
 	t.Setenv("MK_SECRET_ACCESS_KEY", "secret")
@@ -149,6 +150,7 @@ func TestLibraryPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := routes(db.Ping, l)
+	t.Run("reader access", func(t *testing.T) { testReaderAccess(t, db, h) })
 	head := &headTransport{size: 7}
 	old := http.DefaultTransport
 	http.DefaultTransport = head

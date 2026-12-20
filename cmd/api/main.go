@@ -34,6 +34,11 @@ func routes(ping func(context.Context) error, videos *library) http.Handler {
 		w.Write([]byte(`{"status":"ready"}`))
 	})
 	if videos != nil {
+		if videos.reader != nil {
+			mux.Handle("/v1/invitations", videos)
+			mux.Handle("/v1/invitations/", videos)
+			mux.HandleFunc("/v1/reader/", videos.serveReader)
+		}
 		mux.Handle("/v1/plan", videos)
 		mux.Handle("/v1/workspace", videos)
 		mux.Handle("/v1/workspace/", videos)
