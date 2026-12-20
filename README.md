@@ -175,3 +175,18 @@ the current version. Owner data and the learning plan are unaffected.
 
 Run `go test -race -count=1 ./...` with `TEST_DATABASE_URL` pointing only
 at disposable PostgreSQL. The CI job starts a separate database for this run.
+
+## Owner transcript sync
+
+Deploy API 0.1.12 before client 0.1.22. Startup adds `transcript` (JSONB) and
+`transcript_version` (bigint) to `library_videos`. Include both in PostgreSQL
+backups. The owner's catalog advertises nonzero `transcriptVersion` values.
+Only the authenticated owner with a matching `X-Media-Knowledge-Account`
+can GET or POST `/v1/videos/{id}/transcript` for a ready, active recording.
+Reader invitations do not grant access to this text.
+
+GET returns `{version, items}`. POST accepts the same shape with nonempty
+`items` of `{ms, name}` and a request limit of 1 MiB. A successful write
+returns the new version. HTTP 409 returns the current snapshot for explicit
+conflict resolution. Keep transcript bodies out of logs. Speech recognition
+runs on the Mac. This API stores only the resulting timed text.

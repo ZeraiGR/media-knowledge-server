@@ -116,7 +116,11 @@ func testReaderAccess(t *testing.T, db *pgxpool.Pool, h http.Handler) {
 	call(reader, "POST", revoke, "", 403)
 	call(other, "GET", chat, "", 404)
 	call(reader, "GET", "/reader/chats/other", "", 404)
+	testTranscripts(t, h, l.accountID)
 	feed := call(reader, "GET", chat, "", 200)
+	if strings.Contains(feed, "transcript") || strings.Contains(feed, "Личная") {
+		t.Fatal("reader received owner transcript")
+	}
 	if !strings.Contains(feed, "Lesson") || !strings.Contains(feed, "Hello") {
 		t.Fatal("missing content")
 	}

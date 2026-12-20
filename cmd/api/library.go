@@ -68,12 +68,13 @@ type library struct {
 }
 
 type video struct {
-	ID          string `json:"id"`
-	Title       string `json:"title"`
-	Bytes       int64  `json:"bytes"`
-	ChatID      string `json:"chatId"`
-	Description string `json:"description"`
-	Format      string `json:"format"`
+	ID                string `json:"id"`
+	Title             string `json:"title"`
+	Bytes             int64  `json:"bytes"`
+	ChatID            string `json:"chatId"`
+	Description       string `json:"description"`
+	Format            string `json:"format"`
+	TranscriptVersion int64  `json:"transcriptVersion,omitempty"`
 }
 
 func openLibrary(ctx context.Context, pool *pgxpool.Pool) (*library, error) {
@@ -87,7 +88,7 @@ func openLibrary(ctx context.Context, pool *pgxpool.Pool) (*library, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	if _, err := pool.Exec(ctx, schema+chatSchema+studySchema+workspaceSchema+planSchema+accountSchema); err != nil {
+	if _, err := pool.Exec(ctx, schema+chatSchema+studySchema+transcriptSchema+workspaceSchema+planSchema+accountSchema); err != nil {
 		return nil, errors.New("cannot initialize video metadata")
 	}
 	if _, err := pool.Exec(ctx, `INSERT INTO library_chats(owner_hash,id,title,folder)
@@ -136,6 +137,7 @@ func openLibrary(ctx context.Context, pool *pgxpool.Pool) (*library, error) {
 	for _, method := range []string{"GET", "POST"} {
 		l.mux.HandleFunc(method+" /v1/videos/{id}/position", l.position)
 		l.mux.HandleFunc(method+" /v1/videos/{id}/annotations", l.annotations)
+		l.mux.HandleFunc(method+" /v1/videos/{id}/transcript", l.transcript)
 	}
 	return l, nil
 }
@@ -158,6 +160,9 @@ func (l *library) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.HasPrefix(r.URL.Path, "/v1/videos/") && strings.HasSuffix(r.URL.Path, "/annotations") {
 		limit = maxAnnotationBytes
+	}
+	if strings.HasPrefix(r.URL.Path, "/v1/videos/") && strings.HasSuffix(r.URL.Path, "/transcript") {
+		limit = maxTranscriptBytes
 	}
 	if strings.HasPrefix(r.URL.Path, "/v1/chats/") && strings.HasSuffix(r.URL.Path, "/clear") {
 		limit = maxClearBytes
@@ -188,12 +193,12 @@ func unavailable(w http.ResponseWriter) {
 func (l *library) list(w http.ResponseWriter, r *http.Request) {
 	// Legacy clients only know how to play MP4. Return post excerpts in the
 	// mixed feed and fetch full Markdown only when the user opens a post.
-	query := `SELECT id,title,bytes,chat_id,description,format FROM library_videos
+	query := `SELECT id,title,bytes,chat_id,description,format,transcript_version FROM library_videos
  WHERE owner_hash=$1 AND ready_at IS NOT NULL AND removed_at IS NULL AND format='mp4' ORDER BY ready_at DESC`
 	if r.URL.Query().Get("materials") == "1" {
-		query = `SELECT id,title,bytes,chat_id,description,format FROM (
- SELECT id,title,bytes,chat_id,description,format,ready_at FROM library_videos WHERE owner_hash=$1 AND ready_at IS NOT NULL AND removed_at IS NULL
- UNION ALL SELECT id,title,0,chat_id,left(body,360),'post',created_at FROM library_posts WHERE owner_hash=$1
+		query = `SELECT id,title,bytes,chat_id,description,format,transcript_version FROM (
+ SELECT id,title,bytes,chat_id,description,format,transcript_version,ready_at FROM library_videos WHERE owner_hash=$1 AND ready_at IS NOT NULL AND removed_at IS NULL
+ UNION ALL SELECT id,title,0,chat_id,left(body,360),'post',0,created_at FROM library_posts WHERE owner_hash=$1
  ) entries ORDER BY ready_at DESC,id`
 	}
 	rows, err := l.pool.Query(r.Context(), query, l.owner)
