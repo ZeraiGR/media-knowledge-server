@@ -42,6 +42,23 @@ func testPlan(t *testing.T, path string, call func(string, string, string, int) 
 	if len(v.Queue) != 2 || v.Queue[0] != id+":"+clip || v.History[id].Reviewed != 200 {
 		t.Fatal(v)
 	}
+	const collection = "11111111111111111111111111111111"
+	body := fmt.Sprintf(`{"revision":%d,"queue":["%s:%s","%s"],"history":{},"collections":[{"id":"%s","name":"Занятие","clips":["%s:%s"]}]}`, v.Revision, id, clip, id, collection, id, clip)
+	for _, bad := range []string{
+		strings.Replace(body, "Занятие", "  ", 1),
+		strings.Replace(body, collection, "bad", 1),
+		strings.Replace(body, `"clips":["`+id+":"+clip+`"]`, `"clips":["`+id+`"]`, 1),
+		strings.Replace(body, `"clips":[`, `"clips":["`+id+":"+clip+`",`, 1),
+	} {
+		call("POST", "/plan", bad, 400)
+	}
+	call("POST", "/plan", body, 200)
+	v = read()
+	call("POST", "/plan", fmt.Sprintf(`{"revision":%d,"queue":["%s:%s","%s"],"history":{}}`, v.Revision, id, clip, id), 200)
+	v = read()
+	if len(v.Collections) != 1 || v.Collections[0].Clips[0] != id+":"+clip {
+		t.Fatal("legacy client discarded collection")
+	}
 	since := fmt.Sprintf("/plan?since=%d", v.Revision)
 	if strings.Contains(call("GET", since, "", 200), "queue") {
 		t.Fatal("unchanged plan reloaded")
@@ -56,7 +73,15 @@ func testPlan(t *testing.T, path string, call func(string, string, string, int) 
 		t.Fatal("deleted fragment remains")
 	}
 	call("POST", "/plan", fmt.Sprintf(`{"revision":%d,"queue":["%s"],"history":{}}`, v.Revision, clip), 200)
-	if len(read().Queue) != 0 {
+	v = read()
+	if len(v.Collections) != 1 || len(v.Clips) != 0 {
+		t.Fatal("stale clip became playable")
+	}
+	call("POST", "/plan", fmt.Sprintf(`{"revision":%d,"queue":[],"history":{},"collections":[]}`, v.Revision), 200)
+	if len(read().Collections) != 0 {
+		t.Fatal("collection deletion not persisted")
+	}
+	if len(v.Queue) != 0 {
 		t.Fatal("unavailable material")
 	}
 }

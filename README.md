@@ -190,3 +190,13 @@ GET returns `{version, items}`. POST accepts the same shape with nonempty
 returns the new version. HTTP 409 returns the current snapshot for explicit
 conflict resolution. Keep transcript bodies out of logs. Speech recognition
 runs on the Mac. This API stores only the resulting timed text.
+
+## Clip collections
+
+API v0.1.13 adds `collections` to the owner's existing `/v1/plan` snapshot.
+Each entry has a stable 32-character lowercase hex `id`, a nonblank `name`
+(up to 120 Unicode code points) and an ordered `clips` list of unique
+`recordId:annotationId` references. Missing sources have no playable entry
+in the returned clip catalog. Older clients omit collections on write, which
+preserves the stored list. An explicit empty list removes all collections.
+The existing revision check, ownership boundary and size limit still apply.

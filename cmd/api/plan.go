@@ -17,9 +17,16 @@ type lessonProgress struct {
 	Completed int64 `json:"completed"`
 	Reviewed  int64 `json:"reviewed,omitempty"`
 }
+type clipCollection struct {
+	ID    string   `json:"id"`
+	Name  string   `json:"name"`
+	Clips []string `json:"clips"`
+}
+
 type learningPlan struct {
-	Queue   []string                  `json:"queue"`
-	History map[string]lessonProgress `json:"history"`
+	Collections []clipCollection          `json:"collections"`
+	Queue       []string                  `json:"queue"`
+	History     map[string]lessonProgress `json:"history"`
 }
 
 func validPlan(p learningPlan) bool {
@@ -36,6 +43,20 @@ func validPlan(p learningPlan) bool {
 			return false
 		}
 		seen[id] = true
+	}
+	collections := map[string]bool{}
+	for _, c := range p.Collections {
+		if !studyID.MatchString(c.ID) || collections[c.ID] || c.Clips == nil || strings.TrimSpace(c.Name) == "" || strings.ContainsRune(c.Name, 0) || len([]rune(c.Name)) > 120 {
+			return false
+		}
+		collections[c.ID] = true
+		items := map[string]bool{}
+		for _, id := range c.Clips {
+			if !strings.Contains(id, ":") || !validID(id) || items[id] {
+				return false
+			}
+			items[id] = true
+		}
 	}
 	const maxDate = 253402300799999
 	for id, h := range p.History {
@@ -110,8 +131,17 @@ func (l *library) plan(w http.ResponseWriter, r *http.Request) {
 	}
 	conflict := writing && *in.Revision != revision
 	if writing && !conflict {
+		// Pre-0.1.25 clients only send queue and history. Omission preserves collections.
+		if in.Collections == nil {
+			in.Collections = current.Collections
+		}
 		current = in.learningPlan
 	}
+	if current.Collections == nil {
+		current.Collections = []clipCollection{}
+	}
+	// Keep unavailable references so an owner can remove them explicitly.
+	// Only the owner-filtered clips map supplies playable data.
 	// Old clients may reconnect after a material or its fragment disappeared.
 	queue := current.Queue[:0]
 	for _, id := range current.Queue {
@@ -141,5 +171,5 @@ func (l *library) plan(w http.ResponseWriter, r *http.Request) {
 	if conflict {
 		w.WriteHeader(http.StatusConflict)
 	}
-	json.NewEncoder(w).Encode(map[string]any{"revision": revision, "queue": current.Queue, "history": current.History, "clips": clips})
+	json.NewEncoder(w).Encode(map[string]any{"revision": revision, "queue": current.Queue, "history": current.History, "clips": clips, "collections": current.Collections})
 }
