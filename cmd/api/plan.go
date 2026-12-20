@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -18,9 +19,10 @@ type lessonProgress struct {
 	Reviewed  int64 `json:"reviewed,omitempty"`
 }
 type clipCollection struct {
-	ID    string   `json:"id"`
-	Name  string   `json:"name"`
-	Clips []string `json:"clips"`
+	ID     string   `json:"id"`
+	Name   string   `json:"name"`
+	Clips  []string `json:"clips"`
+	Resume *string  `json:"resume,omitempty"`
 }
 
 type learningPlan struct {
@@ -56,6 +58,9 @@ func validPlan(p learningPlan) bool {
 				return false
 			}
 			items[id] = true
+		}
+		if c.Resume != nil && *c.Resume != "" && !items[*c.Resume] {
+			return false
 		}
 	}
 	const maxDate = 253402300799999
@@ -134,6 +139,16 @@ func (l *library) plan(w http.ResponseWriter, r *http.Request) {
 		// Pre-0.1.25 clients only send queue and history. Omission preserves collections.
 		if in.Collections == nil {
 			in.Collections = current.Collections
+		}
+		// 0.1.25–27 can reorder the list without knowing its current step.
+		steps := map[string]*string{}
+		for _, c := range current.Collections {
+			steps[c.ID] = c.Resume
+		}
+		for i, c := range in.Collections {
+			if prior := steps[c.ID]; c.Resume == nil && prior != nil && slices.Contains(c.Clips, *prior) {
+				in.Collections[i].Resume = prior
+			}
 		}
 		current = in.learningPlan
 	}

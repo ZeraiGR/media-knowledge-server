@@ -200,3 +200,8 @@ Each entry has a stable 32-character lowercase hex `id`, a nonblank `name`
 in the returned clip catalog. Older clients omit collections on write, which
 preserves the stored list. An explicit empty list removes all collections.
 The existing revision check, ownership boundary and size limit still apply.
+
+API v0.1.14 accepts an optional `resume` reference on a collection. The
+reference must belong to that list. An empty string clears the step on
+completion. Clients that omit this field keep the last step if still present.
+The client only offers playback when the source is available.

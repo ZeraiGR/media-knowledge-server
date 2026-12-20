@@ -59,6 +59,22 @@ func testPlan(t *testing.T, path string, call func(string, string, string, int) 
 	if len(v.Collections) != 1 || v.Collections[0].Clips[0] != id+":"+clip {
 		t.Fatal("legacy client discarded collection")
 	}
+	withStep := func(step string) string {
+		return fmt.Sprintf(`{"revision":%d,"queue":["%s:%s","%s"],"history":{},"collections":[{"id":"%s","name":"Занятие","clips":["%s:%s"]%s}]}`, v.Revision, id, clip, id, collection, id, clip, step)
+	}
+	call("POST", "/plan", withStep(`,"resume":"other"`), 400)
+	call("POST", "/plan", withStep(`,"resume":"`+id+":"+clip+`"`), 200)
+	v = read()
+	call("POST", "/plan", withStep(""), 200)
+	v = read()
+	if c := v.Collections[0]; c.Resume == nil || *c.Resume != id+":"+clip {
+		t.Fatal("old client erased current step")
+	}
+	call("POST", "/plan", withStep(`,"resume":""`), 200)
+	v = read()
+	if c := v.Collections[0]; c.Resume == nil || *c.Resume != "" {
+		t.Fatal("completion did not clear current step")
+	}
 	since := fmt.Sprintf("/plan?since=%d", v.Revision)
 	if strings.Contains(call("GET", since, "", 200), "queue") {
 		t.Fatal("unchanged plan reloaded")
