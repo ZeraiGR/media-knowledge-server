@@ -105,7 +105,7 @@ func openLibrary(ctx context.Context, pool *pgxpool.Pool) (*library, error) {
 	}
 	l.mux = http.NewServeMux()
 	if os.Getenv("MK_READER_ACCESS") == "1" {
-		if _, err := pool.Exec(ctx, invitationSchema); err != nil {
+		if _, err := pool.Exec(ctx, invitationSchema+readerStudySchema); err != nil {
 			return nil, errors.New("cannot initialize invitations")
 		}
 		l.registerInvitations()

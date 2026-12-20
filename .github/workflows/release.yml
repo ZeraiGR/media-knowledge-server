@@ -13,13 +13,25 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:17.6-alpine
+        env:
+          POSTGRES_PASSWORD: local-ci
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
         with:
           go-version-file: go.mod
       - run: go vet ./...
-      - run: go test -race ./...
+      - run: go test -race -count=1 ./...
+        env:
+          TEST_DATABASE_URL: postgresql://postgres:local-ci@127.0.0.1:${{ job.services.postgres.ports[5432] }}/postgres?sslmode=disable
       - run: test -z "$(gofmt -l cmd)"
   image:
     if: startsWith(github.ref, 'refs/tags/v')

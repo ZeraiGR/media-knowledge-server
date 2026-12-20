@@ -132,14 +132,59 @@ func testReaderAccess(t *testing.T, db *pgxpool.Pool, h http.Handler) {
 	if !strings.Contains(call(reader, "GET", play+"show/play", "", 200), "versionId=v1") {
 		t.Fatal("missing object version")
 	}
+	study := func(login string) string {
+		var info struct{ GrantID string }
+		if err := json.Unmarshal([]byte(call(login, "GET", chat, "", 200)), &info); err != nil || info.GrantID == "" {
+			t.Fatal("missing grant")
+		}
+		return "/reader/grants/" + info.GrantID + "/videos/show/"
+	}
+	first := study(reader)
+	const position = `{"version":0,"ms":89000,"op":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`
+	const note = `{"version":0,"items":[{"id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","tab":0,"ms":8000,"name":"Personal"}]}`
+	call(reader, "POST", first+"position", `{"ms":-1}`, 400)
+	call(reader, "POST", first+"annotations", `{"items":null,"version":0}`, 400)
+	call(reader, "POST", first+"position", position, 200)
+	call(reader, "POST", first+"position", position, 409)
+	call(reader, "POST", first+"annotations", note, 200)
+	call(reader, "POST", first+"annotations", note, 409)
+	if strings.Contains(call(reader, "GET", first+"annotations?since=1", "", 200), "items") {
+		t.Fatal("unchanged private notes returned")
+	}
+	if !strings.Contains(call(owner, "GET", "/videos/show/position", "", 200), "12345") || strings.Contains(call(owner, "GET", "/videos/show/annotations", "", 200), "Personal") {
+		t.Fatal("owner state modified")
+	}
+	for _, id := range []string{"private", "gone", "pending"} {
+		call(reader, "POST", strings.Replace(first, "show", id, 1)+"position", position, 404)
+	}
+	var secondInvite struct{ Token string }
+	if err := json.Unmarshal([]byte(call(owner, "POST", "/invitations", strings.Replace(create, reader, other, 1), 200)), &secondInvite); err != nil {
+		t.Fatal(err)
+	}
+	call(other, "POST", "/reader/accept", `{"token":"`+secondInvite.Token+`"}`, 200)
+	second := study(other)
+	if first == second || strings.Contains(call(other, "GET", second+"annotations", "", 200), "Personal") || strings.Contains(call(other, "GET", second+"position", "", 200), "89000") {
+		t.Fatal("data crossed reader boundary")
+	}
+	call(other, "POST", first+"annotations", note, 404)
+	call(other, "POST", second+"position", strings.Replace(position, "89000", "1000", 1), 200)
+	call(reader, "GET", second+"annotations", "", 404)
 	exec("UPDATE library_videos SET chat_id='other' WHERE id='show'")
+	call(reader, "POST", first+"position", position, 404)
 	call(reader, "GET", play+"show/play", "", 404)
 	exec("UPDATE library_videos SET chat_id='shared' WHERE id='show'")
 	call(owner, "POST", revoke, "", 200)
 	call(reader, "GET", chat, "", 404)
 	call(reader, "GET", play+"show/play", "", 404)
+	call(reader, "GET", first+"annotations", "", 404)
+	call(reader, "POST", first+"position", position, 404)
 	_, token = invite()
 	call(reader, "POST", "/reader/accept", token, 200)
+	again := study(reader)
+	call(reader, "POST", first+"position", position, 404)
+	if !strings.Contains(call(reader, "GET", again+"position", "", 200), "89000") || !strings.Contains(call(reader, "GET", again+"annotations", "", 200), "Personal") {
+		t.Fatal("history did not follow reader")
+	}
 	exec("DELETE FROM library_chats WHERE id='shared'")
 	if call(owner, "GET", "/invitations", "", 200) != "[]" {
 		t.Fatal("orphaned grant")

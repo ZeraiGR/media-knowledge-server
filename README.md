@@ -149,3 +149,29 @@ limit). Each item needs a unique 32-character lowercase hex `id`, a
 2 fragment). Only fragments have an `end`, strictly greater than `ms`.
 GET annotations with `?since=version` returns only the version when unchanged.
 Deploy the API before the client. No S3 changes are required.
+
+## Private chat invitations and reader progress
+
+The default configuration continues to serve only the owner. For an isolated
+test behind the trusted Tailscale Serve proxy, set `MK_READER_ACCESS=1` and
+restart the API. Never trust identity headers on an exposed upstream port.
+The server advertises the feature through `account.invitations`. Disabling the
+flag hides the endpoints and retains grants. Revoke them before re-enabling
+if the previous readers should no longer have access.
+
+The owner manages one-chat invitations under `/v1/invitations`. The client
+hands the recipient a single-use link. Never log the token. Only the matching
+login can preview and accept it within 24 hours. Every reader request checks
+the active grant. On revocation already issued S3 links can work for up to
+15 minutes. Deleting a chat also removes its grants.
+
+Include `library_invitations` and `library_reader_study` in database backups.
+The former stores the recipient login and a digest of a pending token. The
+latter stores position and annotations by owner, reader login hash and video.
+A new grant for the same login can restore that history. Calls to
+`/v1/reader/grants/{grant}/videos/{id}/position` and `/annotations` require
+both the current login and the matching grant. A stale write returns 409 and
+the current version. Owner data and the learning plan are unaffected.
+
+Run `go test -race -count=1 ./...` with `TEST_DATABASE_URL` pointing only
+at disposable PostgreSQL. The CI job starts a separate database for this run.

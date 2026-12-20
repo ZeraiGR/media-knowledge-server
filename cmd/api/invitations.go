@@ -40,6 +40,10 @@ func (l *library) registerInvitations() {
 	l.reader.HandleFunc("GET /v1/reader/chats", l.sharedChats)
 	l.reader.HandleFunc("GET /v1/reader/chats/{chat}", l.sharedMaterials)
 	l.reader.HandleFunc("GET /v1/reader/chats/{chat}/videos/{id}/play", l.sharedPlay)
+	for _, method := range []string{"GET", "POST"} {
+		l.reader.HandleFunc(method+" /v1/reader/grants/{grant}/videos/{id}/position", l.readerStudy)
+		l.reader.HandleFunc(method+" /v1/reader/grants/{grant}/videos/{id}/annotations", l.readerStudy)
+	}
 }
 
 func validRecipient(login string) bool {
@@ -56,7 +60,11 @@ func (l *library) serveReader(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden", 403)
 		return
 	}
-	if r.ContentLength < 0 || r.ContentLength > 2048 || r.Method != http.MethodPost && r.ContentLength != 0 {
+	limit := int64(2048)
+	if strings.HasPrefix(r.URL.Path, "/v1/reader/grants/") && strings.HasSuffix(r.URL.Path, "/annotations") {
+		limit = maxAnnotationBytes
+	}
+	if r.ContentLength < 0 || r.ContentLength > limit || r.Method != http.MethodPost && r.ContentLength != 0 {
 		http.Error(w, "metadata only", 413)
 		return
 	}
@@ -163,12 +171,12 @@ const activeReader = ` FROM library_invitations i JOIN library_chats c
 
 func (l *library) sharedChats(w http.ResponseWriter, r *http.Request) {
 	l.invitationJSON(w, r, `SELECT COALESCE(json_agg(json_build_object(
- 'chatId',c.id,'title',c.title) ORDER BY c.title,c.id),'[]')`+activeReader, l.owner, r.Header.Get("Tailscale-User-Login"))
+ 'chatId',c.id,'title',c.title,'grantId',i.id) ORDER BY c.title,c.id),'[]')`+activeReader, l.owner, r.Header.Get("Tailscale-User-Login"))
 }
 
 func (l *library) sharedMaterials(w http.ResponseWriter, r *http.Request) {
 	// Read the grant and the public subset of this chat in one snapshot.
-	l.invitationJSON(w, r, `SELECT json_build_object('title',c.title,
+	l.invitationJSON(w, r, `SELECT json_build_object('title',c.title,'grantId',i.id,
  'posts',COALESCE((SELECT json_agg(json_build_object(
  'id',p.id,'title',p.title,'body',p.body,'createdAt',p.created_at) ORDER BY p.created_at DESC)
  FROM library_posts p WHERE p.owner_hash=c.owner_hash AND p.chat_id=c.id),'[]'),
