@@ -29,7 +29,8 @@ func (l *library) removeMaterial(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	result, err := l.pool.Exec(r.Context(), statement+" AND id=$3", l.owner, r.PathValue("id"), r.PathValue("item"))
+	result, err := l.pool.Exec(r.Context(), `WITH changed AS (`+statement+` AND id=$3 RETURNING id)
+ UPDATE library_workspace SET plan_revision=plan_revision+1 WHERE owner_hash=$1 AND EXISTS(SELECT FROM changed)`, l.owner, r.PathValue("id"), r.PathValue("item"))
 	if err != nil {
 		unavailable(w)
 		return
@@ -89,6 +90,10 @@ func (l *library) clearChat(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "chat contents changed", http.StatusConflict)
 			return
 		}
+	}
+	if _, err := tx.Exec(ctx, "UPDATE library_workspace SET plan_revision=plan_revision+1 WHERE owner_hash=$1", l.owner); err != nil {
+		unavailable(w)
+		return
 	}
 	if tx.Commit(ctx) != nil {
 		unavailable(w)

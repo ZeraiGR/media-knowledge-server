@@ -105,8 +105,10 @@ func (l *library) annotations(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "invalid annotations", 400)
 			return
 		}
-		err := l.pool.QueryRow(ctx, `UPDATE library_videos SET annotations=$4,annotations_version=annotations_version+1`+ownedVideo+
-			" AND annotations_version=$3 RETURNING annotations_version", l.owner, id, *in.Version, in.Items).Scan(&version)
+		err := l.pool.QueryRow(ctx, `WITH changed AS (UPDATE library_videos SET annotations=$4,annotations_version=annotations_version+1`+ownedVideo+
+			` AND annotations_version=$3 RETURNING annotations_version),
+ refreshed AS (UPDATE library_workspace SET plan_revision=plan_revision+1 WHERE owner_hash=$1 AND EXISTS(SELECT FROM changed))
+ SELECT annotations_version FROM changed`, l.owner, id, *in.Version, in.Items).Scan(&version)
 		if err == nil {
 			respond(w, map[string]any{"version": version, "items": in.Items})
 			return

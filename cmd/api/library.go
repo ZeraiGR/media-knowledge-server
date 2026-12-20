@@ -85,7 +85,7 @@ func openLibrary(ctx context.Context, pool *pgxpool.Pool) (*library, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	if _, err := pool.Exec(ctx, schema+chatSchema+studySchema+workspaceSchema); err != nil {
+	if _, err := pool.Exec(ctx, schema+chatSchema+studySchema+workspaceSchema+planSchema); err != nil {
 		return nil, errors.New("cannot initialize video metadata")
 	}
 	if _, err := pool.Exec(ctx, `INSERT INTO library_chats(owner_hash,id,title,folder)
@@ -96,6 +96,8 @@ func openLibrary(ctx context.Context, pool *pgxpool.Pool) (*library, error) {
 		return nil, errors.New("cannot initialize workspace")
 	}
 	l.mux = http.NewServeMux()
+	l.mux.HandleFunc("GET /v1/plan", l.plan)
+	l.mux.HandleFunc("POST /v1/plan", l.plan)
 	l.mux.HandleFunc("GET /v1/workspace", l.workspace)
 	l.mux.HandleFunc("POST /v1/workspace", l.workspace)
 	l.mux.HandleFunc("GET /v1/workspace/{slot}", l.workspaceImage)
@@ -133,7 +135,7 @@ func (l *library) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	limit := int64(2048)
-	if r.URL.Path == "/v1/workspace" {
+	if r.URL.Path == "/v1/workspace" || r.URL.Path == "/v1/plan" {
 		limit = 1 << 20
 	}
 	if strings.HasPrefix(r.URL.Path, "/v1/videos/") && strings.HasSuffix(r.URL.Path, "/annotations") {

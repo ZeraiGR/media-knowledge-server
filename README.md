@@ -58,6 +58,20 @@ Profile removal uses version "removed" and zero bytes. Superseded objects and
 versions remain private in storage. Confirm bucket permissions for this prefix
 and versioning before rollout. Avoid logging links or workspace data.
 
+## Learning plan (API 0.1.9)
+
+GET /v1/plan returns the owner's revision, ordered queue, history of first
+completions and latest reviews (Unix milliseconds), and the current clip catalog.
+With ?since=N an unchanged plan returns just its revision. POST revision, queue
+and history (up to 1 MiB). A stale writer gets 409 with the current plan.
+Material keys use the material ID. A clip uses recordingID:annotationID.
+Only existing owner materials and live fragments are returned. Changing a
+fragment updates the catalog without resetting progress. Removing a recording,
+post or clip invalidates the plan revision. No media bytes enter the plan.
+
+Startup adds plan and plan_revision to library_workspace. Keep that table
+in database backups. Deploy the server first. Older clients keep local plans.
+
 ## Development
 
 Go 1.25.x. Set DATABASE_URL outside Git, then `go run ./cmd/api`. Validate with `go test -race ./...` and `go vet ./...`. Set TEST_DATABASE_URL to a disposable PostgreSQL instance for the metadata integration test.
