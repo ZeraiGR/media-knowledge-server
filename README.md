@@ -18,7 +18,7 @@ the default chat in the same transaction. The default chat cannot be removed.
 API 0.1.5 accepts POST `/v1/chats/move-folder` with `from`, `to` and the
 positive chat `count` shown to the owner. It changes only the owner's folder
 labels in one transaction. A count mismatch rolls back with 409. Empty folders
-and the order of tabs stay on the device. Renaming uses the same operation.
+and tab order are separate workspace settings. Renaming uses the same operation.
 
 Existing and legacy uploads belong to the default chat (`library`). New video
 requests accept `chatId` and `description`. The video list includes both fields.
@@ -38,6 +38,25 @@ GET `/v1/posts/{id}`. POST `/v1/posts` with `chatId`, `title` and `body` creates
 a post. POST `/v1/posts/{id}` updates its title and body without changing chats.
 These routes require the same owner and client headers. Only post payloads
 allow up to 64 KiB of JSON. Post text stays in PostgreSQL.
+
+## Workspace sync (API 0.1.8)
+
+Deploy the server before client 0.1.14. Startup creates library_workspace.
+Include it in PostgreSQL backups along with the versioned private bucket.
+GET /v1/workspace returns the owner's revision, settings and image versions.
+Pass ?since=N for a revision-only reply when unchanged. POST a revision
+and a partial settings object (up to 1 MiB). A stale writer gets 409 and
+must read again. Keys are profile, folders, chatPins, chatOrder and record.tabs.v1.
+Folder moves still use the chat API. Clients include all populated folders.
+
+GET /v1/workspace/{slot} signs the confirmed image version. Slots are profile,
+chat-{id} and cover-{id}. POST bytes and previous for a signed PUT to
+videos/workspace/ in the same bucket. Send image/png for avatars or image/jpeg
+for covers and include the exact length (1 MiB maximum). Repeat the POST with
+the S3 version from the PUT response. The API checks HEAD before committing.
+Profile removal uses version "removed" and zero bytes. Superseded objects and
+versions remain private in storage. Confirm bucket permissions for this prefix
+and versioning before rollout. Avoid logging links or workspace data.
 
 ## Development
 

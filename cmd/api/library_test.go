@@ -109,6 +109,12 @@ func (s *headTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	h := http.Header{}
 	h.Set("Content-Type", mediaTypes[strings.Split(r.URL.Path, ".")[1]])
+	if strings.HasSuffix(r.URL.Path, ".png") {
+		h.Set("Content-Type", "image/png")
+	}
+	if strings.HasSuffix(r.URL.Path, ".jpg") {
+		h.Set("Content-Type", "image/jpeg")
+	}
 	h.Set("X-Amz-Version-Id", "v1")
 	return &http.Response{StatusCode: 200, ContentLength: s.size, Header: h, Body: http.NoBody}, nil
 }
@@ -135,7 +141,7 @@ func TestLibraryPostgres(t *testing.T) {
 	defer db.Close()
 	legacySchema := strings.Replace(schema, "CONSTRAINT library_videos_positive_bytes CHECK (bytes > 0)", "CHECK (bytes > 0 AND bytes <= 1073741824)", 1)
 	if _, err := db.Exec(ctx, "CREATE TEMP TABLE library_videos "+strings.SplitN(legacySchema, "library_videos ", 2)[1]+
-		strings.Replace(chatSchema, "CREATE TABLE", "CREATE TEMP TABLE", -1)); err != nil {
+		strings.Replace(chatSchema+workspaceSchema, "CREATE TABLE", "CREATE TEMP TABLE", -1)); err != nil {
 		t.Fatal(err)
 	}
 	l, err := openLibrary(ctx, db)
@@ -149,7 +155,7 @@ func TestLibraryPostgres(t *testing.T) {
 	defer func() { http.DefaultTransport = old }()
 	call := func(method, path, body string, want int) string {
 		t.Helper()
-		if !strings.HasPrefix(path, "/chats") && !strings.HasPrefix(path, "/posts") {
+		if !strings.HasPrefix(path, "/chats") && !strings.HasPrefix(path, "/posts") && !strings.HasPrefix(path, "/workspace") {
 			path = "/videos" + path
 		}
 		r := httptest.NewRequest(method, "/v1"+path, strings.NewReader(body))
@@ -180,6 +186,7 @@ func TestLibraryPostgres(t *testing.T) {
 	head.size = 12
 	call("POST", path+"/complete", "", 204)
 	testStudy(t, path, call)
+	testWorkspace(t, path, call)
 	call("POST", path+"/complete", "", 204)
 	if !strings.Contains(call("GET", "", "", 200), "Тест") || !strings.Contains(call("GET", path+"/play", "", 200), "versionId=v1") {
 		t.Fatal("missing video or playback version")

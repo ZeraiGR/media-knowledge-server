@@ -85,14 +85,21 @@ func openLibrary(ctx context.Context, pool *pgxpool.Pool) (*library, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	if _, err := pool.Exec(ctx, schema+chatSchema+studySchema); err != nil {
+	if _, err := pool.Exec(ctx, schema+chatSchema+studySchema+workspaceSchema); err != nil {
 		return nil, errors.New("cannot initialize video metadata")
 	}
 	if _, err := pool.Exec(ctx, `INSERT INTO library_chats(owner_hash,id,title,folder)
  VALUES($1,'library','Медиатека','Обучение') ON CONFLICT DO NOTHING`, l.owner); err != nil {
 		return nil, errors.New("cannot initialize library chat")
 	}
+	if _, err := pool.Exec(ctx, "INSERT INTO library_workspace(owner_hash) VALUES($1) ON CONFLICT DO NOTHING", l.owner); err != nil {
+		return nil, errors.New("cannot initialize workspace")
+	}
 	l.mux = http.NewServeMux()
+	l.mux.HandleFunc("GET /v1/workspace", l.workspace)
+	l.mux.HandleFunc("POST /v1/workspace", l.workspace)
+	l.mux.HandleFunc("GET /v1/workspace/{slot}", l.workspaceImage)
+	l.mux.HandleFunc("POST /v1/workspace/{slot}", l.workspaceImage)
 	l.mux.HandleFunc("GET /v1/chats", l.chats)
 	l.mux.HandleFunc("POST /v1/chats", l.saveChat)
 	l.mux.HandleFunc("POST /v1/chats/{id}", l.saveChat)
@@ -126,6 +133,9 @@ func (l *library) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	limit := int64(2048)
+	if r.URL.Path == "/v1/workspace" {
+		limit = 1 << 20
+	}
 	if strings.HasPrefix(r.URL.Path, "/v1/videos/") && strings.HasSuffix(r.URL.Path, "/annotations") {
 		limit = maxAnnotationBytes
 	}
@@ -359,12 +369,16 @@ func (l *library) signObject(ctx context.Context, method, id string, size int64,
 	if !ok {
 		return "", errors.New("invalid media format")
 	}
+	return l.signPath(ctx, method, "videos/"+id+"."+format, size, contentType, query)
+}
+
+func (l *library) signPath(ctx context.Context, method, path string, size int64, contentType string, query url.Values) (string, error) {
 	ttl := 900
 	if method == "HEAD" {
 		ttl = 60
 	}
 	query.Set("X-Amz-Expires", strconv.Itoa(ttl))
-	req, err := http.NewRequestWithContext(ctx, method, "https://storage.yandexcloud.net/"+l.bucket+"/videos/"+id+"."+format+"?"+query.Encode(), nil)
+	req, err := http.NewRequestWithContext(ctx, method, "https://storage.yandexcloud.net/"+l.bucket+"/"+path+"?"+query.Encode(), nil)
 	if err != nil {
 		return "", err
 	}
