@@ -72,6 +72,23 @@ post or clip invalidates the plan revision. No media bytes enter the plan.
 Startup adds plan and plan_revision to library_workspace. Keep that table
 in database backups. Deploy the server first. Older clients keep local plans.
 
+## Owner account (API 0.1.10, client 0.1.17)
+
+Startup adds library_accounts and assigns a stable UUID to the configured
+owner hash. Include this table with library_workspace in PostgreSQL backups.
+Existing profile fields, image versions, media, study data and plan stay in
+place. The owner login check applies before the account is returned. The full
+GET /v1/workspace response includes account with id, role (owner), login and
+optional displayName from Tailscale Serve. The display name is a fallback
+only. A saved profile name wins. A legacy POST containing the self label
+“Вы” can no longer replace the stored name. Revision-only replies are unchanged.
+
+Clients may echo the UUID in X-Media-Knowledge-Account on API requests.
+A mismatched value returns 403. The UUID never grants access. Older clients
+can omit it. Keep the existing private ingress and owner configuration.
+Deploy this API before the new client. On rollback leave the mapping intact
+to preserve the binding on the next upgrade. Do not log account responses.
+
 ## Development
 
 Go 1.25.x. Set DATABASE_URL outside Git, then `go run ./cmd/api`. Validate with `go test -race ./...` and `go vet ./...`. Set TEST_DATABASE_URL to a disposable PostgreSQL instance for the metadata integration test.

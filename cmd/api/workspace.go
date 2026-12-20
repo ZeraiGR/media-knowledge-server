@@ -87,6 +87,14 @@ func (l *library) workspace(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "invalid workspace", 400)
 			return
 		}
+		// A legacy client can submit its feed label when saving just a photo.
+		// Never let that overwrite a real name, even in a mixed settings patch.
+		if raw, ok := in.Settings["profile"]; ok {
+			var name string
+			if json.Unmarshal(raw, &name) == nil && name == "Вы" {
+				delete(in.Settings, "profile")
+			}
+		}
 		var rev int64
 		err := l.pool.QueryRow(ctx, `UPDATE library_workspace SET settings=settings || $3::jsonb,revision=revision+1
    WHERE owner_hash=$1 AND revision=$2 RETURNING revision`, l.owner, *in.Revision, in.Settings).Scan(&rev)
@@ -114,7 +122,7 @@ func (l *library) workspace(w http.ResponseWriter, r *http.Request) {
 		respond(w, map[string]int64{"revision": rev})
 		return
 	}
-	respond(w, map[string]any{"revision": rev, "settings": fields, "images": images})
+	respond(w, map[string]any{"revision": rev, "settings": fields, "images": images, "account": l.currentAccount(r)})
 }
 
 // Each image has a fixed owner-scoped key. Only the confirmed S3 version

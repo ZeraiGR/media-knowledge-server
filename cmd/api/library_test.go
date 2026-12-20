@@ -141,7 +141,7 @@ func TestLibraryPostgres(t *testing.T) {
 	defer db.Close()
 	legacySchema := strings.Replace(schema, "CONSTRAINT library_videos_positive_bytes CHECK (bytes > 0)", "CHECK (bytes > 0 AND bytes <= 1073741824)", 1)
 	if _, err := db.Exec(ctx, "CREATE TEMP TABLE library_videos "+strings.SplitN(legacySchema, "library_videos ", 2)[1]+
-		strings.Replace(chatSchema+workspaceSchema, "CREATE TABLE", "CREATE TEMP TABLE", -1)); err != nil {
+		strings.Replace(chatSchema+workspaceSchema+accountSchema, "CREATE TABLE", "CREATE TEMP TABLE", -1)); err != nil {
 		t.Fatal(err)
 	}
 	l, err := openLibrary(ctx, db)
@@ -188,6 +188,7 @@ func TestLibraryPostgres(t *testing.T) {
 	testStudy(t, path, call)
 	testWorkspace(t, path, call)
 	testPlan(t, path, call)
+	testAccount(t, db, l, path, call)
 	call("POST", path+"/complete", "", 204)
 	if !strings.Contains(call("GET", "", "", 200), "Тест") || !strings.Contains(call("GET", path+"/play", "", 200), "versionId=v1") {
 		t.Fatal("missing video or playback version")

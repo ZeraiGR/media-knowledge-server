@@ -61,6 +61,7 @@ var mediaTypes = map[string]string{
 type library struct {
 	pool          *pgxpool.Pool
 	owner, bucket string
+	accountID     string
 	creds         aws.Credentials
 	mux           *http.ServeMux
 }
@@ -85,7 +86,7 @@ func openLibrary(ctx context.Context, pool *pgxpool.Pool) (*library, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	if _, err := pool.Exec(ctx, schema+chatSchema+studySchema+workspaceSchema+planSchema); err != nil {
+	if _, err := pool.Exec(ctx, schema+chatSchema+studySchema+workspaceSchema+planSchema+accountSchema); err != nil {
 		return nil, errors.New("cannot initialize video metadata")
 	}
 	if _, err := pool.Exec(ctx, `INSERT INTO library_chats(owner_hash,id,title,folder)
@@ -94,6 +95,12 @@ func openLibrary(ctx context.Context, pool *pgxpool.Pool) (*library, error) {
 	}
 	if _, err := pool.Exec(ctx, "INSERT INTO library_workspace(owner_hash) VALUES($1) ON CONFLICT DO NOTHING", l.owner); err != nil {
 		return nil, errors.New("cannot initialize workspace")
+	}
+	if _, err := pool.Exec(ctx, "INSERT INTO library_accounts(owner_hash) VALUES($1) ON CONFLICT (owner_hash) DO NOTHING", l.owner); err != nil {
+		return nil, errors.New("cannot initialize account")
+	}
+	if err := pool.QueryRow(ctx, "SELECT id::text FROM library_accounts WHERE owner_hash=$1", l.owner).Scan(&l.accountID); err != nil {
+		return nil, errors.New("cannot read account")
 	}
 	l.mux = http.NewServeMux()
 	l.mux.HandleFunc("GET /v1/plan", l.plan)
@@ -132,6 +139,10 @@ func (l *library) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	login := r.Header.Values("Tailscale-User-Login")
 	if len(login) != 1 || login[0] == "" || fmt.Sprintf("%x", sha256.Sum256([]byte(login[0]))) != l.owner || r.Header.Get("X-Media-Knowledge") != "1" || r.Header.Get("Origin") != "" {
 		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if ids := r.Header.Values("X-Media-Knowledge-Account"); len(ids) > 0 && (len(ids) != 1 || ids[0] != l.accountID) {
+		http.Error(w, "account changed", http.StatusForbidden)
 		return
 	}
 	limit := int64(2048)
