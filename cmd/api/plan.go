@@ -25,10 +25,21 @@ type clipCollection struct {
 	Resume *string  `json:"resume,omitempty"`
 }
 
+// Review dates are absolute milliseconds. Interval 0 means a short relearning
+// step. Ease is stored in hundredths to avoid rounding across platforms.
+type scheduledReview struct {
+	Answered int64 `json:"answered"`
+	Due      int64 `json:"due"`
+	Days     int   `json:"days"`
+	Ease     int   `json:"ease"`
+	Grade    int   `json:"grade"`
+}
+
 type learningPlan struct {
-	Collections []clipCollection          `json:"collections"`
-	Queue       []string                  `json:"queue"`
-	History     map[string]lessonProgress `json:"history"`
+	Reviews     map[string]scheduledReview `json:"reviews"`
+	Collections []clipCollection           `json:"collections"`
+	Queue       []string                   `json:"queue"`
+	History     map[string]lessonProgress  `json:"history"`
 }
 
 func validPlan(p learningPlan) bool {
@@ -64,6 +75,16 @@ func validPlan(p learningPlan) bool {
 		}
 	}
 	const maxDate = 253402300799999
+	for id, review := range p.Reviews {
+		if !validID(id) || review.Answered <= 0 || review.Due <= review.Answered || review.Due > maxDate ||
+			review.Days < 0 || review.Days > 3650 || review.Ease < 130 || review.Ease > 300 ||
+			review.Grade < 0 || review.Grade > 5 {
+			return false
+		}
+		if _, ok := p.History[id]; !ok {
+			return false
+		}
+	}
 	for id, h := range p.History {
 		if !validID(id) || h.Completed <= 0 || h.Completed > maxDate || h.Reviewed > maxDate ||
 			h.Reviewed != 0 && h.Reviewed < h.Completed {
@@ -150,7 +171,14 @@ func (l *library) plan(w http.ResponseWriter, r *http.Request) {
 				in.Collections[i].Resume = prior
 			}
 		}
+		// Legacy clients omit reviews. A new client sends {} to opt out of all.
+		if in.Reviews == nil {
+			in.Reviews = current.Reviews
+		}
 		current = in.learningPlan
+	}
+	if current.Reviews == nil {
+		current.Reviews = map[string]scheduledReview{}
 	}
 	if current.Collections == nil {
 		current.Collections = []clipCollection{}
@@ -170,6 +198,11 @@ func (l *library) plan(w http.ResponseWriter, r *http.Request) {
 			delete(current.History, id)
 		}
 	}
+	for id := range current.Reviews {
+		if _, ok := current.History[id]; !ok {
+			delete(current.Reviews, id)
+		}
+	}
 	if writing && !conflict {
 		err = tx.QueryRow(ctx, `UPDATE library_workspace SET plan=$2,plan_revision=plan_revision+1
     WHERE owner_hash=$1 RETURNING plan_revision`, l.owner, current).Scan(&revision)
@@ -186,5 +219,5 @@ func (l *library) plan(w http.ResponseWriter, r *http.Request) {
 	if conflict {
 		w.WriteHeader(http.StatusConflict)
 	}
-	json.NewEncoder(w).Encode(map[string]any{"revision": revision, "queue": current.Queue, "history": current.History, "clips": clips, "collections": current.Collections})
+	json.NewEncoder(w).Encode(map[string]any{"revision": revision, "queue": current.Queue, "history": current.History, "clips": clips, "collections": current.Collections, "reviews": current.Reviews})
 }

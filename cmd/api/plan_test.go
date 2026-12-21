@@ -75,6 +75,30 @@ func testPlan(t *testing.T, path string, call func(string, string, string, int) 
 	if c := v.Collections[0]; c.Resume == nil || *c.Resume != "" {
 		t.Fatal("completion did not clear current step")
 	}
+	schedule := func(reviews string) string {
+		return fmt.Sprintf(`{"revision":%d,"queue":["%s:%s","%s"],"history":{"%s:%s":{"completed":100}}%s}`, v.Revision, id, clip, id, id, clip, reviews)
+	}
+	key := id + ":" + clip
+	extra := `,"reviews":{"` + key + `":{"answered":200,"due":86400200,"days":1,"ease":250,"grade":4}}`
+	for _, bad := range []string{strings.Replace(extra, "86400200", "100", 1), strings.Replace(extra, "250", "129", 1), strings.Replace(extra, key, id, 1), strings.Replace(extra, `"grade":4`, `"grade":6`, 1)} {
+		call("POST", "/plan", schedule(bad), 400)
+	}
+	initial := schedule(extra)
+	call("POST", "/plan", initial, 200)
+	call("POST", "/plan", initial, 409)
+	v = read()
+	call("POST", "/plan", schedule(""), 200)
+	v = read()
+	if v.Reviews[key].Due != 86400200 {
+		t.Fatal("old client erased review")
+	}
+	call("POST", "/plan", schedule(`,"reviews":{}`), 200)
+	v = read()
+	if len(v.Reviews) != 0 {
+		t.Fatal("opt out did not clear review")
+	}
+	call("POST", "/plan", schedule(extra), 200)
+	v = read()
 	since := fmt.Sprintf("/plan?since=%d", v.Revision)
 	if strings.Contains(call("GET", since, "", 200), "queue") {
 		t.Fatal("unchanged plan reloaded")
@@ -85,7 +109,7 @@ func testPlan(t *testing.T, path string, call func(string, string, string, int) 
 	}
 	call("POST", path+"/annotations", `{"version":4,"items":[]}`, 200)
 	v = read()
-	if len(v.Queue) != 1 || v.Queue[0] != id || len(v.Clips) > 0 {
+	if len(v.Queue) != 1 || v.Queue[0] != id || len(v.Clips) > 0 || len(v.Reviews) > 0 {
 		t.Fatal("deleted fragment remains")
 	}
 	call("POST", "/plan", fmt.Sprintf(`{"revision":%d,"queue":["%s"],"history":{}}`, v.Revision, clip), 200)

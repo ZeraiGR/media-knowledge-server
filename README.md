@@ -205,3 +205,14 @@ API v0.1.14 accepts an optional `resume` reference on a collection. The
 reference must belong to that list. An empty string clears the step on
 completion. Clients that omit this field keep the last step if still present.
 The client only offers playback when the source is available.
+
+## Spaced review schedule (API 0.1.15)
+
+Owner plan snapshots now include an optional `reviews` object keyed by completed
+material or clip ID. Each entry has integer `answered` and `due` timestamps in
+milliseconds, `days` (0 for a short retry), `ease` in hundredths and `grade`.
+The client computes the interval. The server validates bounds and uses the
+existing plan revision and transaction to save it. A missing map preserves
+existing entries from older clients, an empty map removes schedules. Entries
+without owner history or a live source are removed. No background downloads or
+notifications are triggered. Deploy before enabling review in clients.
